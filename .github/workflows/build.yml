@@ -1,0 +1,79 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS,   os: macos-14,     pluginval: pluginval_macOS.zip,   pv: pluginval.app/Contents/MacOS/pluginval }
+          - { name: Windows, os: windows-2022, pluginval: pluginval_Windows.zip, pv: pluginval.exe }
+          - { name: Linux,   os: ubuntu-24.04, pluginval: pluginval_Linux.zip,   pv: pluginval }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libfreetype-dev libfontconfig1-dev xvfb
+
+      - name: macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - name: DSP + AI self-test
+        run: ./build/justcomp_selftest
+
+      - name: UI test (macOS)
+        if: runner.os == 'macOS'
+        run: ./build/justcomp_uitest_artefacts/Release/justcomp_uitest build/screenshots
+
+      - name: pluginval (strictness 10)
+        shell: bash
+        run: |
+          curl -sSL -o pv.zip "https://github.com/Tracktion/pluginval/releases/latest/download/${{ matrix.pluginval }}"
+          unzip -oq pv.zip -d pv
+          PV="pv/${{ matrix.pv }}"
+          chmod +x "$PV" || true
+          RUN=""
+          if [ "$RUNNER_OS" = "Linux" ]; then RUN="xvfb-run -a"; fi
+          $RUN "$PV" --strictness-level 10 --validate-in-process --validate build/justComp_artefacts/Release/VST3/justComp.vst3
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            $RUN "$PV" --strictness-level 10 --validate-in-process --validate build/justComp_artefacts/Release/LV2/justComp.lv2
+          fi
+
+      - name: AU validation (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx Jc01 Jcmp
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: justComp-${{ matrix.name }}
+          path: |
+            build/justComp_artefacts/Release/VST3
+            build/justComp_artefacts/Release/LV2
+            build/justComp_artefacts/Release/AU
+            build/screenshots
+          if-no-files-found: ignore

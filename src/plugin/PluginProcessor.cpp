@@ -1,0 +1,1074 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+
+juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createParameterLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "threshold", 1 }, "Threshold",
+        juce::NormalisableRange<float> (-48.0f, 0.0f, 0.1f), -18.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    {
+        juce::NormalisableRange<float> r (1.0f, 20.0f, 0.05f);
+        r.setSkewForCentre (4.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "ratio", 1 }, "Ratio", r, 4.0f,
+            juce::AudioParameterFloatAttributes().withLabel (":1")));
+    }
+    {
+        juce::NormalisableRange<float> r (0.1f, 100.0f, 0.1f);
+        r.setSkewForCentre (12.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "attack", 1 }, "Attack", r, 10.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("ms")));
+    }
+    {
+        juce::NormalisableRange<float> r (10.0f, 1000.0f, 1.0f);
+        r.setSkewForCentre (140.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "release", 1 }, "Release", r, 120.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("ms")));
+    }
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "knee", 1 }, "Knee",
+        juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 6.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    {
+        juce::NormalisableRange<float> r (20.0f, 400.0f, 1.0f);
+        r.setSkewForCentre (90.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "sc_hpf", 1 }, "Sidechain HPF", r, 60.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+    }
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "makeup", 1 }, "Makeup",
+        juce::NormalisableRange<float> (-12.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "mix", 1 }, "Mix",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.5f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "bypass", 1 }, "Bypass", false));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "profile", 1 }, "AI Profile",
+        juce::StringArray { "Auto", "Vocal", "Drums", "Bass", "Bus" }, 0));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "auto_ride", 1 }, "AI Auto-Ride", false));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "intensity", 1 }, "AI Intensity",
+        juce::NormalisableRange<float> (50.0f, 150.0f, 1.0f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "auto_makeup", 1 }, "Auto Makeup", true));
+
+    // v0.2 Pro DSP parameters
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "style", 1 }, "Style",
+        juce::StringArray { "Clean", "VCA", "Opto", "FET" }, 1));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "lookahead", 1 }, "Lookahead",
+        juce::NormalisableRange<float> (0.0f, 20.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("ms")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "stereo_link", 1 }, "Stereo Link",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "oversampling", 1 }, "Oversampling",
+        juce::StringArray { "1x", "2x", "4x", "8x", "16x" }, 0));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "soft_clip", 1 }, "Soft Clip", false));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "ext_sc", 1 }, "External Sidechain", false));
+
+    // v0.3 detector & monitoring parameters
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "mode", 1 }, "Mode",
+        juce::StringArray { "Compress", "Expand", "Upward", "Inflate", "Shape" }, 0));
+    {
+        juce::NormalisableRange<float> r (0.0f, 500.0f, 1.0f);
+        r.setSkewForCentre (60.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "hold", 1 }, "Hold", r, 0.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("ms")));
+    }
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "range", 1 }, "Range",
+        juce::NormalisableRange<float> (0.0f, 48.0f, 0.1f), 48.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    {
+        juce::NormalisableRange<float> r (1000.0f, 20000.0f, 10.0f);
+        r.setSkewForCentre (6000.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "sc_lpf", 1 }, "Sidechain LPF", r, 20000.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+    }
+    {
+        juce::NormalisableRange<float> r (100.0f, 12000.0f, 1.0f);
+        r.setSkewForCentre (2000.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "sc_bell_freq", 1 }, "Sidechain Bell Freq", r, 3000.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+    }
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "sc_bell_gain", 1 }, "Sidechain Bell Gain",
+        juce::NormalisableRange<float> (-18.0f, 18.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "floor", 1 }, "Floor",
+        juce::NormalisableRange<float> (-96.0f, -30.0f, 0.5f), -72.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "rms_mix", 1 }, "RMS Mix",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+    {
+        juce::NormalisableRange<float> r (1.0f, 300.0f, 0.1f);
+        r.setSkewForCentre (30.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "rms_length", 1 }, "RMS Length", r, 30.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("ms")));
+    }
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "sc_gain", 1 }, "Sidechain Gain",
+        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    // Extra sidechain EQ bands (edited from the SC EQ view)
+    {
+        const juce::StringArray slopes { "12 dB/oct", "24 dB/oct", "48 dB/oct" };
+        params.push_back (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "sc_hpf_slope", 1 }, "Sidechain HPF Slope", slopes, 0));
+        params.push_back (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "sc_lpf_slope", 1 }, "Sidechain LPF Slope", slopes, 0));
+
+        auto qRange = [] { juce::NormalisableRange<float> r (0.3f, 8.0f, 0.01f); r.setSkewForCentre (1.2f); return r; };
+        auto gainParam = [&params] (const char* id, const char* name) {
+            params.push_back (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
+                juce::NormalisableRange<float> (-18.0f, 18.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel ("dB")));
+        };
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "sc_bell_q", 1 }, "Sidechain Bell Q", qRange(), 1.2f));
+
+        juce::NormalisableRange<float> b2 (40.0f, 16000.0f, 1.0f);
+        b2.setSkewForCentre (1000.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "sc_bell2_freq", 1 }, "Sidechain Bell 2 Freq", b2, 1000.0f,
+                                                                       juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+        gainParam ("sc_bell2_gain", "Sidechain Bell 2 Gain");
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "sc_bell2_q", 1 }, "Sidechain Bell 2 Q", qRange(), 1.2f));
+
+        juce::NormalisableRange<float> sh (1000.0f, 16000.0f, 1.0f);
+        sh.setSkewForCentre (5000.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { "sc_shelf_freq", 1 }, "Sidechain Shelf Freq", sh, 8000.0f,
+                                                                       juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+        gainParam ("sc_shelf_gain", "Sidechain Shelf Gain");
+    }
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "stereo_mode", 1 }, "Stereo Mode",
+        juce::StringArray { "L/R", "M/S" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "listen", 1 }, "Listen",
+        juce::StringArray { "Output", "Delta", "Sidechain" }, 0));
+
+    return { params.begin(), params.end() };
+}
+
+justCompProcessor::justCompProcessor()
+    : AudioProcessor (BusesProperties()
+                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                          .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
+      juce::Thread ("justComp-AI"),
+      apvts (*this, nullptr, "justCompState", createParameterLayout()),
+      fifoL ((std::size_t) kFifoCapacity, 0.0f),
+      fifoR ((std::size_t) kFifoCapacity, 0.0f)
+{
+    pThreshold    = apvts.getRawParameterValue ("threshold");
+    pRatio        = apvts.getRawParameterValue ("ratio");
+    pAttack       = apvts.getRawParameterValue ("attack");
+    pRelease      = apvts.getRawParameterValue ("release");
+    pKnee         = apvts.getRawParameterValue ("knee");
+    pScHpf        = apvts.getRawParameterValue ("sc_hpf");
+    pMakeup       = apvts.getRawParameterValue ("makeup");
+    pMix          = apvts.getRawParameterValue ("mix");
+    pBypass       = apvts.getRawParameterValue ("bypass");
+    pProfile      = apvts.getRawParameterValue ("profile");
+    pAutoRide     = apvts.getRawParameterValue ("auto_ride");
+    pIntensity    = apvts.getRawParameterValue ("intensity");
+    pAutoMakeup   = apvts.getRawParameterValue ("auto_makeup");
+    pStyle        = apvts.getRawParameterValue ("style");
+    pLookahead    = apvts.getRawParameterValue ("lookahead");
+    pStereoLink   = apvts.getRawParameterValue ("stereo_link");
+    pOversampling = apvts.getRawParameterValue ("oversampling");
+    pSoftClip     = apvts.getRawParameterValue ("soft_clip");
+    pExtSc        = apvts.getRawParameterValue ("ext_sc");
+    pMode         = apvts.getRawParameterValue ("mode");
+    pHold         = apvts.getRawParameterValue ("hold");
+    pRange        = apvts.getRawParameterValue ("range");
+    pFloor        = apvts.getRawParameterValue ("floor");
+    pRmsMix       = apvts.getRawParameterValue ("rms_mix");
+    pRmsLength    = apvts.getRawParameterValue ("rms_length");
+    pScGain       = apvts.getRawParameterValue ("sc_gain");
+    pScHpfSlope   = apvts.getRawParameterValue ("sc_hpf_slope");
+    pScLpfSlope   = apvts.getRawParameterValue ("sc_lpf_slope");
+    pScBellQ      = apvts.getRawParameterValue ("sc_bell_q");
+    pScBell2Hz    = apvts.getRawParameterValue ("sc_bell2_freq");
+    pScBell2Db    = apvts.getRawParameterValue ("sc_bell2_gain");
+    pScBell2Q     = apvts.getRawParameterValue ("sc_bell2_q");
+    pScShelfHz    = apvts.getRawParameterValue ("sc_shelf_freq");
+    pScShelfDb    = apvts.getRawParameterValue ("sc_shelf_gain");
+    pScLpf        = apvts.getRawParameterValue ("sc_lpf");
+    pScBellHz     = apvts.getRawParameterValue ("sc_bell_freq");
+    pScBellDb     = apvts.getRawParameterValue ("sc_bell_gain");
+    pStereoMode   = apvts.getRawParameterValue ("stereo_mode");
+    pListen       = apvts.getRawParameterValue ("listen");
+
+    apvts.addParameterListener ("intensity", this);
+    apvts.addParameterListener ("auto_makeup", this);
+    apvts.addParameterListener ("auto_ride", this);
+    apvts.addParameterListener ("lookahead", this);
+    apvts.addParameterListener ("oversampling", this);
+
+    compressor.prepare (48000.0);
+    compressor.setParams (readBaseParams(), true);
+    setLatencySamples (compressor.latencySamples());
+    reportedLatency.store (compressor.latencySamples(), std::memory_order_relaxed);
+    analyzer.prepare (48000.0);
+    startThread (juce::Thread::Priority::normal);
+}
+
+justCompProcessor::~justCompProcessor()
+{
+    alive->store (false, std::memory_order_release);
+    for (const char* id : { "intensity", "auto_makeup", "auto_ride", "lookahead", "oversampling" })
+        apvts.removeParameterListener (id, this);
+    stopThread (2000);
+}
+
+bool justCompProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto in = layouts.getMainInputChannelSet();
+    const auto out = layouts.getMainOutputChannelSet();
+    if (in != out)
+        return false;
+    if (in != juce::AudioChannelSet::mono() && in != juce::AudioChannelSet::stereo())
+        return false;
+
+    if (layouts.inputBuses.size() > 1)
+    {
+        const auto sc = layouts.getChannelSet (true, 1);
+        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
+            return false;
+    }
+    return true;
+}
+
+void justCompProcessor::prepareToPlay (double sampleRate, int)
+{
+    currentSampleRate.store (sampleRate, std::memory_order_relaxed);
+    analyzerNeedsPrepare.store (true, std::memory_order_release);
+    audioFifo.reset();
+    compressor.prepare (sampleRate);
+    compressor.setParams (readBaseParams(), true);
+
+    const int lat = compressor.latencySamples();
+    reportedLatency.store (lat, std::memory_order_relaxed);
+    setLatencySamples (lat);
+
+    scopeSampleAccum = 0;
+    scopeChunkInDb = -100.0f;
+    scopeChunkOutDb = -100.0f;
+    scopeChunkGrDb = 0.0f;
+}
+
+justcomp::CompParams justCompProcessor::readBaseParams() const
+{
+    justcomp::CompParams p;
+    p.thresholdDb       = pThreshold->load (std::memory_order_relaxed);
+    p.ratio             = pRatio->load (std::memory_order_relaxed);
+    p.attackMs          = pAttack->load (std::memory_order_relaxed);
+    p.releaseMs         = pRelease->load (std::memory_order_relaxed);
+    p.kneeDb            = pKnee->load (std::memory_order_relaxed);
+    p.scHpfHz           = pScHpf->load (std::memory_order_relaxed);
+    p.makeupDb          = pMakeup->load (std::memory_order_relaxed);
+    p.mix               = pMix->load (std::memory_order_relaxed) * 0.01f;
+    p.style             = (justcomp::CompStyle) std::clamp ((int) std::round (pStyle->load (std::memory_order_relaxed)), 0, 3);
+    p.lookaheadMs       = pLookahead->load (std::memory_order_relaxed);
+    p.stereoLink        = pStereoLink->load (std::memory_order_relaxed) * 0.01f;
+    p.oversamplingOrder = std::clamp ((int) std::round (pOversampling->load (std::memory_order_relaxed)), 0, 4);
+    p.softClip          = pSoftClip->load (std::memory_order_relaxed) > 0.5f;
+    p.autoLufsMatch     = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+    p.extSidechain      = pExtSc->load (std::memory_order_relaxed) > 0.5f;
+    p.bypass            = pBypass->load (std::memory_order_relaxed) > 0.5f;
+    p.mode              = (justcomp::CompMode) std::clamp ((int) std::round (pMode->load (std::memory_order_relaxed)), 0, 4);
+    p.holdMs            = pHold->load (std::memory_order_relaxed);
+    p.rangeDb           = pRange->load (std::memory_order_relaxed);
+    p.floorDb           = pFloor->load (std::memory_order_relaxed);
+    p.rmsMix            = pRmsMix->load (std::memory_order_relaxed) * 0.01f;
+    p.rmsLengthMs       = pRmsLength->load (std::memory_order_relaxed);
+    p.scGainDb          = pScGain->load (std::memory_order_relaxed);
+    p.scHpfSlope        = std::clamp ((int) std::round (pScHpfSlope->load (std::memory_order_relaxed)), 0, 2);
+    p.scLpfSlope        = std::clamp ((int) std::round (pScLpfSlope->load (std::memory_order_relaxed)), 0, 2);
+    p.scBellQ           = pScBellQ->load (std::memory_order_relaxed);
+    p.scBell2Hz         = pScBell2Hz->load (std::memory_order_relaxed);
+    p.scBell2Db         = pScBell2Db->load (std::memory_order_relaxed);
+    p.scBell2Q          = pScBell2Q->load (std::memory_order_relaxed);
+    p.scShelfHz         = pScShelfHz->load (std::memory_order_relaxed);
+    p.scShelfDb         = pScShelfDb->load (std::memory_order_relaxed);
+    p.scLpfHz           = pScLpf->load (std::memory_order_relaxed);
+    p.scBellHz          = pScBellHz->load (std::memory_order_relaxed);
+    p.scBellDb          = pScBellDb->load (std::memory_order_relaxed);
+    p.midSide           = pStereoMode->load (std::memory_order_relaxed) > 0.5f;
+    p.listen            = (justcomp::ListenMode) std::clamp ((int) std::round (pListen->load (std::memory_order_relaxed)), 0, 2);
+    return p;
+}
+
+void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    auto mainBuf = getBusBuffer (buffer, false, 0);
+    const int mainCh = mainBuf.getNumChannels();
+    const int n = mainBuf.getNumSamples();
+    if (n <= 0 || mainCh == 0)
+        return;
+
+    float* left = mainBuf.getWritePointer (0);
+    float* right = mainCh > 1 ? mainBuf.getWritePointer (1) : nullptr;
+
+    // Optional External Sidechain input bus
+    const bool hasScBus = getBusCount (true) > 1 && getBus (true, 1)->isEnabled();
+    scBusAvailable.store (hasScBus, std::memory_order_relaxed);
+    auto scBuf = hasScBus ? getBusBuffer (buffer, true, 1) : juce::AudioBuffer<float>();
+    const float* extScL = (hasScBus && scBuf.getNumChannels() > 0) ? scBuf.getReadPointer (0) : nullptr;
+    const float* extScR = (hasScBus && scBuf.getNumChannels() > 1) ? scBuf.getReadPointer (1) : extScL;
+
+    const auto base = readBaseParams();
+    const bool useExtSc = base.extSidechain && extScL != nullptr;
+
+    // 1. Push detector source (External Sidechain when active, else Main Input) into lock-free AI FIFO.
+    {
+        const float* srcL = useExtSc ? extScL : left;
+        const float* srcR = useExtSc ? (extScR != nullptr ? extScR : extScL) : (right != nullptr ? right : left);
+        int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+        audioFifo.prepareToWrite (n, s1, n1, s2, n2);
+        if (n1 > 0)
+        {
+            std::copy_n (srcL, n1, fifoL.data() + s1);
+            std::copy_n (srcR, n1, fifoR.data() + s1);
+        }
+        if (n2 > 0)
+        {
+            std::copy_n (srcL + n1, n2, fifoL.data() + s2);
+            std::copy_n (srcR + n1, n2, fifoR.data() + s2);
+        }
+        audioFifo.finishedWrite (n1 + n2);
+        if (n1 + n2 > 0)
+            notify();
+
+        int w = scRingWrite.load (std::memory_order_relaxed);
+        for (int i = 0; i < n; ++i)
+        {
+            scRing[(std::size_t) w].store (0.5f * (srcL[i] + srcR[i]), std::memory_order_relaxed);
+            w = (w + 1) % kScHistory;
+        }
+        scRingWrite.store (w, std::memory_order_release);
+    }
+
+    // 2. Apply base compressor parameters + Live Auto-Ride offsets (Option C).
+    justcomp::CompParams effective = base;
+    if (pAutoRide->load (std::memory_order_relaxed) > 0.5f && ! base.bypass)
+    {
+        justcomp::AutoRideOffsets ride;
+        ride.thresholdDeltaDb = rideThreshDelta.load (std::memory_order_relaxed);
+        ride.attackScale      = rideAttackScale.load (std::memory_order_relaxed);
+        ride.releaseScale     = rideReleaseScale.load (std::memory_order_relaxed);
+        ride.scHpfDeltaHz     = rideScHpfDelta.load (std::memory_order_relaxed);
+        ride.makeupDeltaDb    = rideMakeupDelta.load (std::memory_order_relaxed);
+        ride.active           = rideActive.load (std::memory_order_relaxed);
+        effective = justcomp::AiEngine::combineWithRide (base, ride);
+    }
+
+    compressor.setParams (effective, false);
+    const int curLat = compressor.latencySamples();
+    if (curLat != reportedLatency.load (std::memory_order_relaxed))
+    {
+        reportedLatency.store (curLat, std::memory_order_relaxed);
+        setLatencySamples (curLat);
+    }
+
+    auto m = compressor.process (left, right, (std::size_t) n, extScL, extScR);
+    meterGrBoost.store (m.gainReductionDb < 0.0f, std::memory_order_relaxed);
+    m.gainReductionDb = std::fabs (m.gainReductionDb); // meters show amount; meterGrBoost says which direction
+
+    // 3. Publish peak/GR/LUFS-trim meters with smooth studio meter ballistics (~180 ms visual decay).
+    const double srNow = currentSampleRate.load (std::memory_order_relaxed);
+    const float grDecay = std::exp (-(float) n / std::max (1.0f, (float) (0.18 * srNow)));
+    const float prevGr = meterGrDb.load (std::memory_order_relaxed);
+    meterGrDb.store (m.gainReductionDb >= prevGr ? m.gainReductionDb : prevGr * grDecay + m.gainReductionDb * (1.0f - grDecay),
+                     std::memory_order_relaxed);
+    meterInPeakDb.store (m.inputPeakDb, std::memory_order_relaxed);
+    meterOutPeakDb.store (m.outputPeakDb, std::memory_order_relaxed);
+    meterDetectorDb.store (m.detectorDb, std::memory_order_relaxed);
+    meterAutoLufsTrimDb.store (m.autoLufsTrimDb, std::memory_order_relaxed);
+
+    // 4. Decimate into ~45 Hz scope history columns.
+    const int samplesPerCol = std::max (256, (int) (srNow / 45.0));
+    scopeSampleAccum += n;
+    scopeChunkInDb  = std::max (scopeChunkInDb, m.inputPeakDb);
+    scopeChunkOutDb = std::max (scopeChunkOutDb, m.outputPeakDb);
+    scopeChunkGrDb  = std::max (scopeChunkGrDb, m.gainReductionDb);
+    while (scopeSampleAccum >= samplesPerCol)
+    {
+        scopeSampleAccum -= samplesPerCol;
+        const int idx = scopeWriteIdx.load (std::memory_order_relaxed);
+        scopeRing[(std::size_t) idx] = { scopeChunkInDb, scopeChunkOutDb, scopeChunkGrDb };
+        scopeWriteIdx.store ((idx + 1) % kScopePoints, std::memory_order_release);
+        scopeChunkInDb = m.inputPeakDb;
+        scopeChunkOutDb = m.outputPeakDb;
+        scopeChunkGrDb = m.gainReductionDb;
+    }
+}
+
+void justCompProcessor::startLearn()
+{
+    learnProgressState.store (0.0f, std::memory_order_relaxed);
+    waitingAudioState.store (true, std::memory_order_relaxed);
+    learnFinishRequested.store (false, std::memory_order_relaxed);
+    learnResetRequested.store (true, std::memory_order_release);
+    learningState.store (true, std::memory_order_release);
+    notify();
+    sendChangeMessage();
+}
+
+void justCompProcessor::cancelLearn()
+{
+    learningState.store (false, std::memory_order_release);
+    waitingAudioState.store (false, std::memory_order_relaxed);
+    learnProgressState.store (0.0f, std::memory_order_relaxed);
+    sendChangeMessage();
+}
+
+void justCompProcessor::finishLearn()
+{
+    learnFinishRequested.store (true, std::memory_order_release);
+    notify();
+}
+
+void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp, bool resetNeutral)
+{
+    auto setParam = [this] (const char* id, float plainValue) {
+        if (auto* param = apvts.getParameter (id))
+        {
+            const float norm = param->convertTo0to1 (plainValue);
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (norm);
+            param->endChangeGesture();
+        }
+    };
+
+    setParam ("threshold", p.thresholdDb);
+    setParam ("ratio",     p.ratio);
+    setParam ("attack",    p.attackMs);
+    setParam ("release",   p.releaseMs);
+    setParam ("knee",      p.kneeDb);
+    setParam ("sc_hpf",    p.scHpfHz);
+    setParam ("makeup",    p.makeupDb);
+    if (includeProDsp)
+    {
+        setParam ("mode",          0.0f); // Smart Learn targets assume downward compression
+        setParam ("style",         (float) (int) p.style);
+        setParam ("lookahead",     p.lookaheadMs);
+        setParam ("stereo_link",   p.stereoLink * 100.0f);
+        setParam ("soft_clip",     p.softClip ? 1.0f : 0.0f);
+        setParam ("oversampling",  (float) p.oversamplingOrder);
+        setParam ("hold",          p.holdMs);
+        setParam ("range",         p.rangeDb);
+        setParam ("rms_mix",       p.rmsMix * 100.0f);
+        setParam ("rms_length",    p.rmsLengthMs);
+        setParam ("sc_lpf",        p.scLpfHz);
+        setParam ("sc_hpf_slope",  (float) p.scHpfSlope);
+        setParam ("sc_shelf_freq", p.scShelfHz);
+        setParam ("sc_shelf_gain", p.scShelfDb);
+    }
+    if (resetNeutral)
+    {
+        // Clear any leftover preset settings (M/S, parallel mix, narrow SC bells, Delta/SC listen).
+        setParam ("mix",           100.0f);
+        setParam ("stereo_mode",   0.0f);
+        setParam ("floor",         -72.0f);
+        setParam ("sc_gain",       0.0f);
+        setParam ("sc_lpf_slope",  0.0f);
+        setParam ("sc_bell_freq",  3000.0f);
+        setParam ("sc_bell_gain",  0.0f);
+        setParam ("sc_bell_q",     1.2f);
+        setParam ("sc_bell2_freq", 1000.0f);
+        setParam ("sc_bell2_gain", 0.0f);
+        setParam ("sc_bell2_q",    1.2f);
+        setParam ("listen",        0.0f);
+    }
+    if (pBypass->load (std::memory_order_relaxed) > 0.5f)
+        setParam ("bypass", 0.0f);
+}
+
+void justCompProcessor::parameterChanged (const juce::String& parameterID, float)
+{
+    if (parameterID == "lookahead" || parameterID == "oversampling")
+    {
+        const double srNow = currentSampleRate.load (std::memory_order_relaxed);
+        const int lookSamp = (int) std::round (pLookahead->load (std::memory_order_relaxed) * 0.001 * srNow);
+        const int osOrd = std::clamp ((int) std::round (pOversampling->load (std::memory_order_relaxed)), 0, 4);
+        const int totalLat = lookSamp + justcomp::StereoOversampler::latencySamples (osOrd);
+        if (reportedLatency.exchange (totalLat, std::memory_order_relaxed) != totalLat)
+            setLatencySamples (totalLat);
+        return;
+    }
+
+    if (parameterID == "auto_ride")
+    {
+        if (pAutoRide->load (std::memory_order_relaxed) <= 0.5f)
+        {
+            rideThreshDelta.store (0.0f, std::memory_order_relaxed);
+            rideAttackScale.store (1.0f, std::memory_order_relaxed);
+            rideReleaseScale.store (1.0f, std::memory_order_relaxed);
+            rideScHpfDelta.store (0.0f, std::memory_order_relaxed);
+            rideMakeupDelta.store (0.0f, std::memory_order_relaxed);
+            rideActive.store (false, std::memory_order_relaxed);
+        }
+        return;
+    }
+
+    if (suppressIntensityCallback.load (std::memory_order_relaxed) > 0)
+        return;
+
+    if (! hasLearned.load (std::memory_order_acquire))
+        return;
+
+    justcomp::AiPrediction copy;
+    {
+        const juce::ScopedLock sl (stateLock);
+        copy = learnedPrediction;
+    }
+    const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+    const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+    const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup);
+
+    auto guard = alive;
+    juce::MessageManager::callAsync ([this, guard, updated] {
+        if (! guard->load (std::memory_order_acquire))
+            return;
+        applyCompParamsToHost (updated, true);
+        sendChangeMessage();
+    });
+}
+
+void justCompProcessor::run()
+{
+    std::vector<float> tempL (4096), tempR (4096);
+    int framesSinceRide = 0;
+    int framesSinceClassify = 0;
+
+    while (! threadShouldExit())
+    {
+        if (analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel))
+        {
+            analyzer.prepare (currentSampleRate.load (std::memory_order_relaxed));
+            aiEngine.resetAutoRide();
+        }
+
+        if (learnResetRequested.exchange (false, std::memory_order_acq_rel))
+            analyzer.resetLearn();
+
+        int ready = audioFifo.getNumReady();
+        if (ready <= 0)
+        {
+            wait (25);
+            continue;
+        }
+
+        int completedFrames = 0;
+        while (ready > 0 && ! threadShouldExit())
+        {
+            const int chunk = std::min (ready, (int) tempL.size());
+            int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+            audioFifo.prepareToRead (chunk, s1, n1, s2, n2);
+            if (n1 > 0)
+            {
+                std::copy_n (fifoL.data() + s1, n1, tempL.data());
+                std::copy_n (fifoR.data() + s1, n1, tempR.data());
+            }
+            if (n2 > 0)
+            {
+                std::copy_n (fifoL.data() + s2, n2, tempL.data() + n1);
+                std::copy_n (fifoR.data() + s2, n2, tempR.data() + n1);
+            }
+            audioFifo.finishedRead (n1 + n2);
+            completedFrames += analyzer.pushSamples (tempL.data(), tempR.data(), (std::size_t) (n1 + n2));
+            ready = audioFifo.getNumReady();
+        }
+
+        if (completedFrames <= 0)
+            continue;
+
+        meterInLufs.store (analyzer.recentLufs (60), std::memory_order_relaxed);
+        const bool silentNow = analyzer.recentPeakDb (20) < -58.0f;
+
+        framesSinceClassify += completedFrames;
+        if (framesSinceClassify >= 25)
+        {
+            framesSinceClassify = 0;
+            const auto recent = analyzer.computeRecentFeatures (200);
+            if (recent.valid)
+            {
+                justcomp::SourceProfile top = justcomp::SourceProfile::Auto;
+                float conf = 0.0f;
+                justcomp::AiEngine::classify (recent, top, conf);
+                meterCrestDb.store (recent.crestDb, std::memory_order_relaxed);
+                meterDetectedProfile.store ((int) top, std::memory_order_relaxed);
+                meterDetectedConf.store (conf, std::memory_order_relaxed);
+            }
+        }
+
+        // Option A: Smart Learn state machine (15 s of active audio, or Finish after 3 s)
+        if (learningState.load (std::memory_order_acquire))
+        {
+            const int activeFrames = analyzer.activeLearnFrames();
+            waitingAudioState.store (silentNow && activeFrames < kLearnFramesNeeded, std::memory_order_relaxed);
+            const float prog = std::clamp ((float) activeFrames / (float) kLearnFramesNeeded, 0.0f, 1.0f);
+            learnProgressState.store (prog, std::memory_order_relaxed);
+
+            if (activeFrames >= kLearnFramesNeeded
+                || (activeFrames >= kLearnFramesMin && learnFinishRequested.load (std::memory_order_acquire)))
+            {
+                // Stop here, not in the async apply below, so this can't fire twice while that is pending.
+                learningState.store (false, std::memory_order_release);
+                learnFinishRequested.store (false, std::memory_order_relaxed);
+                learnProgressState.store (1.0f, std::memory_order_relaxed);
+                const auto feat = analyzer.computeLearnFeatures();
+                const auto selProfile = (justcomp::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0, 4);
+                const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+                const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+                const bool extSc = pExtSc->load (std::memory_order_relaxed) > 0.5f;
+
+                const auto pred = justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc);
+                {
+                    const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
+                    const juce::ScopedLock sl (stateLock);
+                    learnedPrediction = pred;
+                    lastSummary = (pred.smartDucking ? juce::String ("Smart Duck")
+                                                     : juce::String (justcomp::profileName (pred.detectedProfile)))
+                                + sep + justcomp::styleName (pred.params.style)
+                                + sep + juce::String (feat.lufsIntegrated, 1) + " LUFS";
+                }
+                hasLearned.store (true, std::memory_order_release);
+                meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
+                meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
+
+                auto guard = alive;
+                juce::MessageManager::callAsync ([this, guard, params = pred.params, smartDuck = pred.smartDucking] {
+                    if (! guard->load (std::memory_order_acquire))
+                        return;
+                    if (smartDuck)
+                    {
+                        if (auto* am = apvts.getParameter ("auto_makeup"))
+                        {
+                            am->beginChangeGesture();
+                            am->setValueNotifyingHost (0.0f);
+                            am->endChangeGesture();
+                        }
+                    }
+                    applyCompParamsToHost (params, true, true);
+                    learningState.store (false, std::memory_order_release);
+                    waitingAudioState.store (false, std::memory_order_relaxed);
+                    sendChangeMessage();
+                });
+            }
+        }
+
+        // Option C: Continuous Live Auto-Ride (~every 80 ms)
+        framesSinceRide += completedFrames;
+        if (framesSinceRide >= 8)
+        {
+            framesSinceRide = 0;
+            if (pAutoRide->load (std::memory_order_relaxed) > 0.5f)
+            {
+                const auto shortF = analyzer.computeRecentFeatures (40);
+                const auto phraseF = analyzer.computeRecentFeatures (250);
+                const auto base = readBaseParams();
+                const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+                const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+
+                justcomp::SignalFeatures learnedFeat {};
+                if (hasLearned.load (std::memory_order_acquire))
+                {
+                    justcomp::AiPrediction lp;
+                    {
+                        const juce::ScopedLock sl (stateLock);
+                        lp = learnedPrediction;
+                    }
+                    const float expectedThresh = justcomp::AiEngine::applyIntensity (lp, intensity, autoMakeup).thresholdDb;
+                    if (! lp.smartDucking && lp.learnedFeatures.valid
+                        && std::fabs (base.thresholdDb - expectedThresh) < 6.0f)
+                    {
+                        learnedFeat = lp.learnedFeatures;
+                    }
+                }
+
+                const auto offsets = aiEngine.updateAutoRide (shortF, phraseF, base, intensity, autoMakeup,
+                                                              learnedFeat.valid ? &learnedFeat : nullptr);
+                rideThreshDelta.store (offsets.thresholdDeltaDb, std::memory_order_relaxed);
+                rideAttackScale.store (offsets.attackScale, std::memory_order_relaxed);
+                rideReleaseScale.store (offsets.releaseScale, std::memory_order_relaxed);
+                rideScHpfDelta.store (offsets.scHpfDeltaHz, std::memory_order_relaxed);
+                rideMakeupDelta.store (offsets.makeupDeltaDb, std::memory_order_relaxed);
+                rideActive.store (offsets.active, std::memory_order_relaxed);
+            }
+            else
+            {
+                aiEngine.resetAutoRide();
+                rideActive.store (false, std::memory_order_relaxed);
+            }
+        }
+    }
+}
+
+justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
+{
+    Telemetry t;
+    t.inputPeakDb        = meterInPeakDb.load (std::memory_order_relaxed);
+    t.outputPeakDb       = meterOutPeakDb.load (std::memory_order_relaxed);
+    t.detectorDb         = meterDetectorDb.load (std::memory_order_relaxed);
+    t.gainReductionDb    = meterGrDb.load (std::memory_order_relaxed);
+    t.gainIsBoost        = meterGrBoost.load (std::memory_order_relaxed);
+    t.autoLufsTrimDb     = meterAutoLufsTrimDb.load (std::memory_order_relaxed);
+    t.inputLufs          = meterInLufs.load (std::memory_order_relaxed);
+    t.crestDb            = meterCrestDb.load (std::memory_order_relaxed);
+    t.latencySamples     = reportedLatency.load (std::memory_order_relaxed);
+    t.sampleRate         = currentSampleRate.load (std::memory_order_relaxed);
+    t.sidechainBusConnected = scBusAvailable.load (std::memory_order_relaxed);
+    t.detectedProfile    = (justcomp::SourceProfile) meterDetectedProfile.load (std::memory_order_relaxed);
+    t.detectedConfidence = meterDetectedConf.load (std::memory_order_relaxed);
+
+    t.learning        = learningState.load (std::memory_order_relaxed);
+    t.waitingForAudio = waitingAudioState.load (std::memory_order_relaxed);
+    t.learnProgress   = learnProgressState.load (std::memory_order_relaxed);
+
+    t.baseParams = readBaseParams();
+    if (pAutoRide->load (std::memory_order_relaxed) > 0.5f && ! t.baseParams.bypass)
+    {
+        t.ride.thresholdDeltaDb = rideThreshDelta.load (std::memory_order_relaxed);
+        t.ride.attackScale      = rideAttackScale.load (std::memory_order_relaxed);
+        t.ride.releaseScale     = rideReleaseScale.load (std::memory_order_relaxed);
+        t.ride.scHpfDeltaHz     = rideScHpfDelta.load (std::memory_order_relaxed);
+        t.ride.makeupDeltaDb    = rideMakeupDelta.load (std::memory_order_relaxed);
+        t.ride.active           = rideActive.load (std::memory_order_relaxed);
+        t.effectiveParams       = justcomp::AiEngine::combineWithRide (t.baseParams, t.ride);
+    }
+    else
+    {
+        t.effectiveParams = t.baseParams;
+    }
+
+    const float totalMakeup = t.effectiveParams.makeupDb + t.autoLufsTrimDb;
+    t.outputLufsEst = t.inputLufs > -68.0f
+        ? t.inputLufs + (t.baseParams.bypass ? 0.0f
+                         : ((t.gainIsBoost ? 0.65f : -0.65f) * t.gainReductionDb + totalMakeup)
+                               * t.effectiveParams.mix)
+        : -70.0f;
+    return t;
+}
+
+void justCompProcessor::copySidechainHistory (std::array<float, kScHistory>& dest) const
+{
+    const int w = scRingWrite.load (std::memory_order_acquire);
+    for (int i = 0; i < kScHistory; ++i)
+        dest[(std::size_t) i] = scRing[(std::size_t) ((w + i) % kScHistory)].load (std::memory_order_relaxed);
+}
+
+void justCompProcessor::copyScopeHistory (std::array<ScopePoint, kScopePoints>& dest) const
+{
+    const int w = scopeWriteIdx.load (std::memory_order_acquire);
+    for (int i = 0; i < kScopePoints; ++i)
+        dest[(std::size_t) i] = scopeRing[(std::size_t) ((w + i) % kScopePoints)];
+}
+
+juce::String justCompProcessor::statusLine() const
+{
+    const juce::ScopedLock sl (stateLock);
+    return lastSummary;
+}
+
+void justCompProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    copyXmlToBinary (*createStateXml(), destData);
+}
+
+std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
+{
+    auto tree = apvts.copyState();
+    {
+        const juce::ScopedLock sl (stateLock);
+        tree.setProperty ("hasLearned", hasLearned.load (std::memory_order_relaxed), nullptr);
+        tree.setProperty ("learnedSummary", lastSummary, nullptr);
+        tree.setProperty ("presetName", currentPresetName, nullptr);
+        if (hasLearned.load (std::memory_order_relaxed))
+        {
+            tree.setProperty ("ai_targetGr",   learnedPrediction.baseTargetGrDb, nullptr);
+            tree.setProperty ("ai_refDb",      learnedPrediction.referenceLevelDb, nullptr);
+            tree.setProperty ("ai_peakDb",     learnedPrediction.peakCeilingDb, nullptr);
+            tree.setProperty ("ai_ratio",      learnedPrediction.params.ratio, nullptr);
+            tree.setProperty ("ai_attack",     learnedPrediction.params.attackMs, nullptr);
+            tree.setProperty ("ai_release",    learnedPrediction.params.releaseMs, nullptr);
+            tree.setProperty ("ai_knee",       learnedPrediction.params.kneeDb, nullptr);
+            tree.setProperty ("ai_scHpf",      learnedPrediction.params.scHpfHz, nullptr);
+            tree.setProperty ("ai_lookahead",  learnedPrediction.params.lookaheadMs, nullptr);
+            tree.setProperty ("ai_link",       learnedPrediction.params.stereoLink, nullptr);
+            tree.setProperty ("ai_hold",       learnedPrediction.params.holdMs, nullptr);
+            tree.setProperty ("ai_range",      learnedPrediction.params.rangeDb, nullptr);
+            tree.setProperty ("ai_rmsMix",     learnedPrediction.params.rmsMix, nullptr);
+            tree.setProperty ("ai_rmsLen",     learnedPrediction.params.rmsLengthMs, nullptr);
+            tree.setProperty ("ai_scLpf",      learnedPrediction.params.scLpfHz, nullptr);
+            tree.setProperty ("ai_scHpfSlope", learnedPrediction.params.scHpfSlope, nullptr);
+            tree.setProperty ("ai_scShelfHz",  learnedPrediction.params.scShelfHz, nullptr);
+            tree.setProperty ("ai_scShelfDb",  learnedPrediction.params.scShelfDb, nullptr);
+            tree.setProperty ("ai_style",      (int) learnedPrediction.params.style, nullptr);
+            tree.setProperty ("ai_softClip",   learnedPrediction.params.softClip, nullptr);
+            tree.setProperty ("ai_os",         learnedPrediction.params.oversamplingOrder, nullptr);
+            tree.setProperty ("ai_ducking",    learnedPrediction.smartDucking, nullptr);
+            tree.setProperty ("ai_profile",    (int) learnedPrediction.detectedProfile, nullptr);
+            tree.setProperty ("ai_conf",       learnedPrediction.confidence, nullptr);
+            tree.setProperty ("ai_featValid",  learnedPrediction.learnedFeatures.valid, nullptr);
+            tree.setProperty ("ai_p90Db",      learnedPrediction.learnedFeatures.rmsP90Db, nullptr);
+            tree.setProperty ("ai_p50Db",      learnedPrediction.learnedFeatures.rmsP50Db, nullptr);
+            tree.setProperty ("ai_sharp",      learnedPrediction.learnedFeatures.attackSharpness, nullptr);
+            tree.setProperty ("ai_trans",      learnedPrediction.learnedFeatures.transientDensity, nullptr);
+            tree.setProperty ("ai_decay",      learnedPrediction.learnedFeatures.decayRate, nullptr);
+            tree.setProperty ("ai_sub",        learnedPrediction.learnedFeatures.subEnergyRatio, nullptr);
+        }
+    }
+    return tree.createXml();
+}
+
+void justCompProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
+    if (xml != nullptr)
+        applyStateXml (*xml, true);
+}
+
+void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
+{
+    if (! xml.hasTagName (apvts.state.getType()))
+        return;
+
+    auto tree = juce::ValueTree::fromXml (xml);
+    suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+    {
+        const juce::ScopedLock sl (stateLock);
+        const bool learned = (bool) tree.getProperty ("hasLearned", false);
+        lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
+        if (tree.hasProperty ("presetName"))
+            currentPresetName = tree.getProperty ("presetName").toString();
+        if (learned)
+        {
+            learnedPrediction.baseTargetGrDb          = juce::jlimit (0.5f, 16.0f, (float) tree.getProperty ("ai_targetGr", 5.0));
+            learnedPrediction.referenceLevelDb        = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_refDb", -16.0));
+            learnedPrediction.peakCeilingDb           = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_peakDb", -6.0));
+            learnedPrediction.params.ratio            = juce::jlimit (1.0f, 20.0f, (float) tree.getProperty ("ai_ratio", 4.0));
+            learnedPrediction.params.attackMs         = juce::jlimit (0.1f, 100.0f, (float) tree.getProperty ("ai_attack", 10.0));
+            learnedPrediction.params.releaseMs        = juce::jlimit (10.0f, 1000.0f, (float) tree.getProperty ("ai_release", 120.0));
+            learnedPrediction.params.kneeDb           = juce::jlimit (0.0f, 18.0f, (float) tree.getProperty ("ai_knee", 6.0));
+            learnedPrediction.params.scHpfHz          = juce::jlimit (20.0f, 400.0f, (float) tree.getProperty ("ai_scHpf", 60.0));
+            learnedPrediction.params.lookaheadMs      = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_lookahead", 0.0));
+            learnedPrediction.params.stereoLink       = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_link", 1.0));
+            learnedPrediction.params.holdMs           = juce::jlimit (0.0f, 500.0f, (float) tree.getProperty ("ai_hold", 0.0));
+            learnedPrediction.params.rangeDb          = juce::jlimit (0.0f, 48.0f, (float) tree.getProperty ("ai_range", 48.0));
+            learnedPrediction.params.rmsMix           = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_rmsMix", 0.0));
+            learnedPrediction.params.rmsLengthMs      = juce::jlimit (1.0f, 300.0f, (float) tree.getProperty ("ai_rmsLen", 30.0));
+            learnedPrediction.params.scLpfHz          = juce::jlimit (1000.0f, 20000.0f, (float) tree.getProperty ("ai_scLpf", 20000.0));
+            learnedPrediction.params.scHpfSlope       = juce::jlimit (0, 2, (int) tree.getProperty ("ai_scHpfSlope", 0));
+            learnedPrediction.params.scShelfHz        = juce::jlimit (1000.0f, 16000.0f, (float) tree.getProperty ("ai_scShelfHz", 8000.0));
+            learnedPrediction.params.scShelfDb        = juce::jlimit (-18.0f, 18.0f, (float) tree.getProperty ("ai_scShelfDb", 0.0));
+            learnedPrediction.params.style            = (justcomp::CompStyle) juce::jlimit (0, 3, (int) tree.getProperty ("ai_style", 1));
+            learnedPrediction.params.softClip         = (bool) tree.getProperty ("ai_softClip", false);
+            learnedPrediction.params.oversamplingOrder = juce::jlimit (0, 4, (int) tree.getProperty ("ai_os", 0));
+            learnedPrediction.smartDucking            = (bool) tree.getProperty ("ai_ducking", false);
+            learnedPrediction.detectedProfile         = (justcomp::SourceProfile) juce::jlimit (0, 4, (int) tree.getProperty ("ai_profile", 1));
+            learnedPrediction.confidence              = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
+            learnedPrediction.learnedFeatures.valid            = (bool) tree.getProperty ("ai_featValid", false);
+            learnedPrediction.learnedFeatures.rmsP90Db         = juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p90Db", learnedPrediction.referenceLevelDb));
+            learnedPrediction.learnedFeatures.rmsP50Db         = juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p50Db", learnedPrediction.referenceLevelDb - 4.0f));
+            learnedPrediction.learnedFeatures.attackSharpness  = juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_sharp", 7.0));
+            learnedPrediction.learnedFeatures.transientDensity = juce::jlimit (0.0f, 30.0f, (float) tree.getProperty ("ai_trans", 4.0));
+            learnedPrediction.learnedFeatures.decayRate        = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_decay", 2.0));
+            learnedPrediction.learnedFeatures.subEnergyRatio   = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_sub", 0.35));
+        }
+        hasLearned.store (learned, std::memory_order_release);
+    }
+    apvts.replaceState (tree);
+    // replaceState skips params whose snapped value already matches (e.g. a bool sitting at a raw 0.74),
+    // which leaves them unrestored; push every saved value explicitly.
+    for (auto* param : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+            if (const auto child = apvts.state.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
+                if (const float norm = rp->convertTo0to1 ((float) child.getProperty ("value")); std::abs (rp->getValue() - norm) > 1.0e-6f)
+                    rp->setValueNotifyingHost (norm);
+    suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+    if (snapDsp) // host restore; a live preset load lets processBlock glide to the new values instead
+        compressor.setParams (readBaseParams(), true);
+    const int lat = (int) std::round (pLookahead->load() * 0.001 * currentSampleRate.load())
+                  + justcomp::StereoOversampler::latencySamples (std::clamp ((int) std::round (pOversampling->load()), 0, 4));
+    reportedLatency.store (lat, std::memory_order_relaxed);
+    setLatencySamples (lat);
+    sendChangeMessage();
+}
+
+// ---------------------------------------------------------------- presets
+namespace
+{
+struct FactoryPreset
+{
+    const char* name;
+    std::vector<std::pair<const char*, float>> values; // plain values applied on top of defaults
+};
+
+const std::vector<FactoryPreset>& factoryPresets()
+{
+    // Style: 0 Clean, 1 VCA, 2 Opto, 3 FET.  Mode: 0 Compress, 1 Expand, 2 Upward.
+    static const std::vector<FactoryPreset> presets {
+        { "Init", {} },
+        { "Vocal Leveler",   { { "style", 2 }, { "threshold", -24 }, { "ratio", 3 }, { "attack", 8 }, { "release", 160 },
+                               { "knee", 8 }, { "sc_hpf", 100 } } },
+        { "De-Esser",        { { "style", 0 }, { "threshold", -32 }, { "ratio", 6 }, { "attack", 0.5f }, { "release", 60 },
+                               { "knee", 3 }, { "sc_hpf", 400 }, { "sc_hpf_slope", 2 }, { "sc_bell_freq", 6500 }, { "sc_bell_gain", 12 }, { "sc_bell_q", 1.5f },
+                               { "range", 8 }, { "lookahead", 2 }, { "auto_makeup", 0 } } },
+        { "Drum Bus Glue",   { { "style", 1 }, { "threshold", -18 }, { "ratio", 2 }, { "attack", 30 }, { "release", 100 },
+                               { "knee", 4 }, { "sc_hpf", 90 } } },
+        { "Parallel Smash",  { { "style", 3 }, { "threshold", -36 }, { "ratio", 12 }, { "attack", 1 }, { "release", 80 },
+                               { "mix", 35 }, { "soft_clip", 1 } } },
+        { "Bass Control",    { { "style", 1 }, { "threshold", -20 }, { "ratio", 4 }, { "attack", 15 }, { "release", 150 },
+                               { "hold", 20 }, { "sc_hpf", 20 }, { "sc_lpf", 2000 } } },
+        { "Mastering Glue",  { { "style", 0 }, { "threshold", -12 }, { "ratio", 1.5f }, { "attack", 30 }, { "release", 200 },
+                               { "knee", 10 }, { "sc_hpf", 120 }, { "lookahead", 1 }, { "oversampling", 1 }, { "soft_clip", 1 } } },
+        { "Upward Detail",   { { "mode", 2 }, { "style", 0 }, { "threshold", -30 }, { "ratio", 2 }, { "attack", 5 },
+                               { "release", 120 }, { "knee", 8 }, { "range", 9 } } },
+        { "Noise Gate",      { { "mode", 1 }, { "style", 0 }, { "threshold", -45 }, { "ratio", 4 }, { "attack", 0.5f },
+                               { "release", 120 }, { "hold", 50 }, { "knee", 2 }, { "lookahead", 1 }, { "auto_makeup", 0 } } },
+        { "Sidechain Duck",  { { "style", 0 }, { "ext_sc", 1 }, { "threshold", -30 }, { "ratio", 6 }, { "attack", 1 },
+                               { "release", 180 }, { "hold", 40 }, { "sc_hpf", 20 }, { "auto_makeup", 0 } } },
+        { "Inflate Punch",   { { "mode", 3 }, { "style", 1 }, { "threshold", -18 }, { "ratio", 2 }, { "attack", 1 },
+                               { "release", 80 }, { "knee", 6 }, { "range", 4 }, { "oversampling", 1 }, { "soft_clip", 1 },
+                               { "auto_makeup", 0 } } },
+        { "Shape Squash",    { { "mode", 4 }, { "style", 0 }, { "threshold", -24 }, { "ratio", 3 }, { "attack", 5 },
+                               { "release", 120 }, { "knee", 6 }, { "range", 12 }, { "mix", 60 } } },
+        { "M/S Width Tamer", { { "style", 0 }, { "stereo_mode", 1 }, { "stereo_link", 0 }, { "threshold", -24 },
+                               { "ratio", 3 }, { "attack", 10 }, { "release", 150 } } },
+    };
+    return presets;
+}
+
+constexpr const char* kPresetParamIds[] {
+    "threshold", "ratio", "attack", "release", "knee", "sc_hpf", "makeup", "mix", "bypass", "auto_makeup",
+    "style", "lookahead", "stereo_link", "oversampling", "soft_clip", "ext_sc",
+    "mode", "hold", "range", "floor", "rms_mix", "rms_length", "sc_gain", "sc_lpf", "sc_bell_freq", "sc_bell_gain", "stereo_mode", "listen",
+    "sc_hpf_slope", "sc_lpf_slope", "sc_bell_q", "sc_bell2_freq", "sc_bell2_gain", "sc_bell2_q", "sc_shelf_freq", "sc_shelf_gain"
+};
+} // namespace
+
+int justCompProcessor::getNumPrograms()
+{
+    return (int) factoryPresets().size();
+}
+
+const juce::String justCompProcessor::getProgramName (int index)
+{
+    const auto& presets = factoryPresets();
+    return juce::isPositiveAndBelow (index, (int) presets.size()) ? juce::String (presets[(size_t) index].name) : juce::String();
+}
+
+void justCompProcessor::setCurrentProgram (int index)
+{
+    const auto& presets = factoryPresets();
+    // Hosts often re-select the current program after restoring state; don't clobber the restored values.
+    if (! juce::isPositiveAndBelow (index, (int) presets.size()) || index == currentProgram)
+        return;
+    currentProgram = index;
+
+    auto setPlain = [this] (const char* id, std::optional<float> plain) {
+        if (auto* param = apvts.getParameter (id))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (plain ? param->convertTo0to1 (*plain) : param->getDefaultValue());
+            param->endChangeGesture();
+        }
+    };
+    // Don't let the auto_makeup/intensity listeners re-apply the learned AI settings over the preset.
+    suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+    for (const char* id : kPresetParamIds)
+        setPlain (id, std::nullopt);
+    for (const auto& [id, value] : presets[(size_t) index].values)
+        setPlain (id, value);
+    suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+
+    {
+        const juce::ScopedLock sl (stateLock);
+        currentPresetName = presets[(size_t) index].name;
+    }
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+    sendChangeMessage();
+}
+
+juce::File justCompProcessor::userPresetFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+        .getChildFile ("Audio/Presets/justComp");
+}
+
+bool justCompProcessor::saveUserPreset (const juce::File& file)
+{
+    if (! file.getParentDirectory().createDirectory())
+        return false;
+    return createStateXml()->writeTo (file);
+}
+
+bool justCompProcessor::loadUserPreset (const juce::File& file)
+{
+    const auto xml = juce::XmlDocument::parse (file);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return false;
+    applyStateXml (*xml, false);
+    {
+        const juce::ScopedLock sl (stateLock);
+        currentPresetName = file.getFileNameWithoutExtension();
+    }
+    sendChangeMessage();
+    return true;
+}
+
+juce::AudioProcessorEditor* justCompProcessor::createEditor()
+{
+    return new justCompEditor (*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new justCompProcessor();
+}

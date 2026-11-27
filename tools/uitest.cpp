@@ -1,0 +1,355 @@
+// justcomp_uitest <output_folder>: drives the real v0.2 plug-in processor and editor without a DAW.
+// Renders Retina PNG screenshots, verifies Smart Learn (Option A + Pro DSP selection), Live Auto-Ride
+// (Option C), closed-loop LUFS matching, Pro DSP footer bar (Clean/VCA/Opto/FET, Lookahead PDC,
+// Stereo Link, Soft Clip, 1x/2x/4x Oversampling), and DAW state save/reload.
+#include "../src/plugin/PluginEditor.h"
+#include "../src/plugin/PluginProcessor.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <numbers>
+#include <vector>
+
+namespace
+{
+int failures = 0;
+
+void check (bool ok, const juce::String& what)
+{
+    std::printf ("  [%s] %s\n", ok ? "ok" : "FAIL", what.toRawUTF8());
+    if (! ok) ++failures;
+}
+
+void snapshot (juce::Component& c, const juce::File& f)
+{
+    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
+    f.deleteFile();
+    juce::FileOutputStream out (f);
+    juce::PNGImageFormat().writeImageToStream (img, out);
+    std::printf ("  snapshot %s\n", f.getFullPathName().toRawUTF8());
+}
+
+void pumpMs (int ms)
+{
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (ms);
+}
+
+template <typename T>
+T* findChild (juce::Component& parent, const std::function<bool (T&)>& pred = {})
+{
+    for (auto* c : parent.getChildren())
+        if (auto* t = dynamic_cast<T*> (c); t != nullptr && (! pred || pred (*t)))
+            return t;
+    return nullptr;
+}
+
+juce::Button* findButton (juce::Component& parent, const juce::String& name)
+{
+    return findChild<juce::Button> (parent, [&] (juce::Button& b) { return b.getName() == name; });
+}
+
+justcomp::ui::ChoiceMenu* findMenu (juce::Component& parent, const juce::String& paramId)
+{
+    return findChild<justcomp::ui::ChoiceMenu> (parent, [&] (justcomp::ui::ChoiceMenu& m) { return m.getName() == paramId; });
+}
+
+struct GrooveSynth
+{
+    std::uint32_t seed = 42;
+    double phase = 0.0;
+    double sr = 48000.0;
+
+    double rnd()
+    {
+        seed = (seed * 1103515245u + 12345u) & 0x7fffffffu;
+        return (double) seed / 0x7fffffff * 2.0 - 1.0;
+    }
+
+    void fillBlock (juce::AudioBuffer<float>& buf, float gainScale = 1.0f)
+    {
+        const int n = buf.getNumSamples();
+        float* l = buf.getWritePointer (0);
+        float* r = buf.getNumChannels() > 1 ? buf.getWritePointer (1) : nullptr;
+        constexpr double beatSec = 60.0 / 124.0;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = phase / sr;
+            phase += 1.0;
+            const double beatPos = t / beatSec;
+            const int beatIdx = (int) std::floor (beatPos);
+            const double b = (beatPos - beatIdx) * beatSec;
+            const double eighth = std::fmod (t, beatSec * 0.5);
+
+            double vL = 0.0, vR = 0.0;
+            if (beatIdx % 2 == 0 && b < 0.20)
+            {
+                const double kick = std::sin (2.0 * std::numbers::pi * (52.0 + 82.0 * std::exp (-b * 32.0)) * b)
+                                  * std::exp (-b * 15.0) * 0.65;
+                vL += kick; vR += kick;
+            }
+            if (beatIdx % 2 == 1 && b < 0.15)
+            {
+                const double snare = rnd() * std::exp (-b * 28.0) * 0.55;
+                vL += snare; vR += snare * 0.92;
+            }
+            if (eighth < 0.035)
+            {
+                const double hat = rnd() * std::exp (-eighth * 125.0) * 0.16;
+                vL += hat * 1.1; vR += hat * 0.85;
+            }
+            const double pad = (std::sin (2.0 * std::numbers::pi * 220.0 * t)
+                              + 0.6 * std::sin (2.0 * std::numbers::pi * 277.18 * t)
+                              + 0.5 * std::sin (2.0 * std::numbers::pi * 329.63 * t)) * 0.06;
+            l[i] = (float) ((vL + pad * 1.15) * gainScale);
+            if (r != nullptr)
+                r[i] = (float) ((vR + pad * 0.85) * gainScale);
+        }
+    }
+};
+} // namespace
+
+int main (int argc, char** argv)
+{
+    if (argc < 2)
+    {
+        std::fprintf (stderr, "usage: justcomp_uitest <output_folder>\n");
+        return 2;
+    }
+
+    juce::ScopedJuceInitialiser_GUI gui;
+    const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
+    outDir.createDirectory();
+
+    auto proc = std::make_unique<justCompProcessor>();
+    proc->prepareToPlay (48000.0, 512);
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc->createEditor());
+
+    std::printf ("1. Editor Geometry, Pages & PDC Latency\n");
+    check (editor->getWidth() == 900 && editor->getHeight() == 566, "window is 900 x 566");
+    check (proc->getLatencySamples() == 0, "initial 1x / 0 ms lookahead latency is 0 samples");
+    check (findMenu (*editor, "style") != nullptr && findMenu (*editor, "style")->isVisible() && findButton (*editor, "page Output") != nullptr,
+           "Style menu (Main page card) and page tabs present");
+    pumpMs (100);
+    snapshot (*editor, outDir.getChildFile ("1-idle.png"));
+
+    // Output page: each oversampling choice reports exact PDC latency to the DAW.
+    findButton (*editor, "page Output")->triggerClick();
+    pumpMs (40);
+    snapshot (*editor, outDir.getChildFile ("1b-output-page.png"));
+    auto* osMenu = findMenu (*editor, "oversampling");
+    check (osMenu != nullptr && osMenu->isVisible(), "Oversampling menu shown on the Output page");
+    const std::pair<int, int> osLat[] { { 1, 15 }, { 2, 23 }, { 3, 27 }, { 4, 29 }, { 0, 0 } };
+    for (auto [choice, lat] : osLat)
+    {
+        osMenu->select (choice);
+        pumpMs (40);
+        check (proc->getLatencySamples() == lat, juce::String (1 << choice) + "x oversampling reports " + juce::String (lat) + "-sample PDC latency");
+    }
+    findButton (*editor, "page Main")->triggerClick();
+
+    std::printf ("2. Option A — Smart Learn + Pro DSP Auto-Configuration\n");
+    auto* learnBtn = findButton (*editor, "Learn");
+    learnBtn->triggerClick();
+    pumpMs (60);
+    check (proc->isLearning(), "clicking Learn starts Smart Learn");
+
+    GrooveSynth synth;
+    juce::AudioBuffer<float> block (2, 512);
+    juce::MidiBuffer midi;
+
+    for (int b = 0; b < 138; ++b)
+    {
+        synth.fillBlock (block, 0.9f);
+        proc->processBlock (block, midi);
+        if (b % 20 == 0) pumpMs (20);
+    }
+    pumpMs (80);
+    snapshot (*editor, outDir.getChildFile ("2-learning.png"));
+
+    // Pauses don't count: 2 s of silence must not advance the learn progress.
+    const float progBeforePause = proc->getTelemetry().learnProgress;
+    for (int b = 0; b < 190; ++b)
+    {
+        block.clear();
+        proc->processBlock (block, midi);
+        if (b % 16 == 0) pumpMs (20);
+    }
+    pumpMs (80);
+    check (proc->isLearning() && std::abs (proc->getTelemetry().learnProgress - progBeforePause) < 0.005f,
+           "2 s of silence doesn't count toward Smart Learn (progress stays " + juce::String (progBeforePause, 3) + ")");
+
+    for (int b = 0; b < 200; ++b)
+    {
+        synth.fillBlock (block, 0.9f);
+        proc->processBlock (block, midi);
+        if (b % 16 == 0) pumpMs (20);
+    }
+    pumpMs (150);
+    check (proc->isLearning() && learnBtn->getButtonText() == "Finish",
+           "after ~3.6 s of audio it is still listening (needs 15 s) and offers Finish");
+    learnBtn->triggerClick();
+    for (int b = 0; b < 4; ++b) // the analyzer thread acts on Finish once new audio arrives
+    {
+        synth.fillBlock (block, 0.9f);
+        proc->processBlock (block, midi);
+        pumpMs (40);
+    }
+    pumpMs (150);
+
+    check (! proc->isLearning() && proc->hasLearnedModel(), "Finish completes Smart Learn with what it heard");
+
+    // Without Finish it completes on its own after 15 s of audio.
+    learnBtn->triggerClick();
+    pumpMs (60);
+    int blocksFed = 0;
+    while (proc->isLearning() && blocksFed < 2000)
+    {
+        synth.fillBlock (block, 0.9f);
+        proc->processBlock (block, midi);
+        if (++blocksFed % 16 == 0) pumpMs (10);
+    }
+    pumpMs (150);
+    const double heardSec = blocksFed * 512.0 / 48000.0;
+    check (! proc->isLearning() && heardSec > 14.5 && heardSec < 16.5,
+           "Smart Learn completes by itself after " + juce::String (heardSec, 1) + " s of audio");
+    const bool clipAutoOn = proc->parameters().getRawParameterValue ("soft_clip")->load() > 0.5f;
+    const int osAuto = juce::roundToInt (proc->parameters().getRawParameterValue ("oversampling")->load());
+    check (clipAutoOn && osAuto >= 1, "AI enabled Soft Clip + 2x Oversampling automatically on punchy drums");
+
+    // Feed audio so closed-loop BS.1770 LUFS matcher & Scope trace settle cleanly
+    for (int b = 0; b < 140; ++b)
+    {
+        synth.fillBlock (block, 0.95f);
+        proc->processBlock (block, midi);
+        if (b % 20 == 0) pumpMs (15);
+    }
+    pumpMs (80);
+    check (proc->getTelemetry().autoLufsTrimDb > 0.5f,
+           "Closed-loop LUFS matcher active (+" + juce::String (proc->getTelemetry().autoLufsTrimDb, 1) + " dB)");
+    snapshot (*editor, outDir.getChildFile ("3-learned-scope.png"));
+
+    std::printf ("3. Option C — Live Auto-Ride + Style/Clipper Transfer Curve\n");
+    auto* rideBtn = findButton (*editor, "Auto-Ride");
+    rideBtn->triggerClick();
+    pumpMs (60);
+
+    for (int b = 0; b < 110; ++b)
+    {
+        synth.fillBlock (block, 0.30f);
+        proc->processBlock (block, midi);
+        if (b % 18 == 0) pumpMs (20);
+    }
+    pumpMs (80);
+    snapshot (*editor, outDir.getChildFile ("4-autoride-scope.png"));
+
+    for (int b = 0; b < 45; ++b)
+    {
+        synth.fillBlock (block, 0.90f);
+        proc->processBlock (block, midi);
+    }
+    findButton (*editor, "page Dynamics")->triggerClick();
+    pumpMs (80);
+    snapshot (*editor, outDir.getChildFile ("5-transfer-curve.png"));
+
+    std::printf ("4. High-Intensity FET Upgrade & DAW State Save/Reload\n");
+    if (auto* intensity = proc->parameters().getParameter ("intensity"))
+        intensity->setValueNotifyingHost (intensity->convertTo0to1 (140.0f)); // 100% -> 140%
+    pumpMs (140);
+    const int styleAt140 = juce::roundToInt (proc->parameters().getRawParameterValue ("style")->load());
+    check (styleAt140 == (int) justcomp::CompStyle::Fet,
+           "140% AI Intensity upgrades compressor style to FET smash");
+
+    juce::MemoryBlock state;
+    proc->getStateInformation (state);
+    auto proc2 = std::make_unique<justCompProcessor>();
+    proc2->prepareToPlay (44100.0, 256);
+    proc2->setStateInformation (state.getData(), (int) state.getSize());
+    pumpMs (80);
+
+    check (proc2->hasLearnedModel()
+               && juce::roundToInt (proc2->parameters().getRawParameterValue ("style")->load()) == (int) justcomp::CompStyle::Fet
+               && proc2->parameters().getRawParameterValue ("soft_clip")->load() > 0.5f,
+           "DAW state save/reload preserves Pro DSP topology, Soft Clip, Oversampling and AI model");
+
+    std::printf ("5. v0.3 Mode Bar, Factory & User Presets\n");
+    auto* modeMenu = findMenu (*editor, "mode");
+    if (modeMenu != nullptr)
+    {
+        modeMenu->select (4); // Shape
+        for (int b = 0; b < 60; ++b)
+        {
+            synth.fillBlock (block, 0.5f);
+            proc->processBlock (block, midi);
+        }
+        pumpMs (100);
+        check (juce::roundToInt (proc->parameters().getRawParameterValue ("mode")->load()) == 4 && modeMenu->isVisible(),
+               "Mode menu (on the Dynamics page) selects Shape");
+        snapshot (*editor, outDir.getChildFile ("8-shape-curve.png"));
+    }
+    auto* stereoMenu = findMenu (*editor, "stereo_mode");
+    check (modeMenu != nullptr && stereoMenu != nullptr && findMenu (*editor, "listen") != nullptr && findMenu (*editor, "profile") != nullptr
+               && findButton (*editor, "Presets") != nullptr && findButton (*editor, "Ext SC") != nullptr,
+           "Mode / Stereo / Listen / Source menus, Ext SC switch and Presets present");
+    modeMenu->select (2); // Upward
+    stereoMenu->select (1); // M/S
+    pumpMs (40);
+    check (juce::roundToInt (proc->parameters().getRawParameterValue ("mode")->load()) == 2
+               && proc->parameters().getRawParameterValue ("stereo_mode")->load() > 0.5f,
+           "clicking Upward and M/S sets the mode and stereo_mode parameters");
+
+    const auto userPreset = outDir.getChildFile ("uitest.jcpreset");
+    check (proc->saveUserPreset (userPreset), "user preset saved to " + userPreset.getFileName());
+
+    int deEssIdx = -1;
+    for (int i = 0; i < proc->getNumPrograms(); ++i)
+        if (proc->getProgramName (i) == "De-Esser") deEssIdx = i;
+    proc->setCurrentProgram (deEssIdx);
+    pumpMs (40);
+    check (deEssIdx > 0 && proc->parameters().getRawParameterValue ("sc_bell_gain")->load() > 11.0f
+               && juce::roundToInt (proc->parameters().getRawParameterValue ("mode")->load()) == 0
+               && juce::roundToInt (proc->parameters().getRawParameterValue ("style")->load()) == 0
+               && std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 32.0f) < 0.05f,
+           "factory De-Esser preset (Clean, -32 dB, SC bell +12 dB) is not overwritten by the learned AI state");
+    for (int b = 0; b < 60; ++b)
+    {
+        synth.fillBlock (block, 0.9f);
+        proc->processBlock (block, midi);
+    }
+    pumpMs (80);
+    snapshot (*editor, outDir.getChildFile ("6-v03-preset.png"));
+
+    auto* specTab = findButton (*editor, "page Sidechain");
+    check (specTab != nullptr, "Sidechain page (SC EQ spectrum) present");
+    specTab->triggerClick();
+    for (auto [id, v] : { std::pair<const char*, float> { "sc_hpf_slope", 2.0f }, { "sc_bell2_freq", 250.0f },
+                          { "sc_bell2_gain", -8.0f }, { "sc_shelf_freq", 12000.0f }, { "sc_shelf_gain", 4.0f } })
+        if (auto* prm = proc->parameters().getParameter (id))
+            prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+    for (int b = 0; b < 20; ++b)
+    {
+        synth.fillBlock (block, 0.9f);
+        proc->processBlock (block, midi);
+    }
+    pumpMs (120);
+    snapshot (*editor, outDir.getChildFile ("7-sidechain-eq.png"));
+
+    findButton (*editor, "page AI")->triggerClick();
+    pumpMs (60);
+    snapshot (*editor, outDir.getChildFile ("9-ai-page.png"));
+
+    check (proc->loadUserPreset (userPreset)
+               && juce::roundToInt (proc->parameters().getRawParameterValue ("mode")->load()) == 2
+               && std::abs (proc->parameters().getRawParameterValue ("sc_bell_gain")->load()) < 0.05f,
+           "loading the user preset restores Upward mode and flat SC bell");
+    userPreset.deleteFile();
+
+    editor.reset();
+    proc2.reset();
+    proc.reset();
+
+    std::printf ("%s\n", failures == 0 ? "ALL PASSED" : (juce::String (failures) + " FAILED").toRawUTF8());
+    return failures == 0 ? 0 : 1;
+}

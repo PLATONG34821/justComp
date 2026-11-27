@@ -1,0 +1,230 @@
+#pragma once
+
+#include "../core/AiEngine.h"
+#include "../core/Analyzer.h"
+#include "../core/Compressor.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <vector>
+
+class justCompProcessor final : public juce::AudioProcessor,
+                                public juce::ChangeBroadcaster,
+                                private juce::AudioProcessorValueTreeState::Listener,
+                                private juce::Thread
+{
+public:
+    static constexpr int kScopePoints = 240;
+    static constexpr int kLearnFramesNeeded = 1500; // 15 s of active (> -58 dBFS) audio; silence doesn't count
+    static constexpr int kLearnFramesMin = 300;     // Finish is allowed after 3 s
+    static constexpr int kScHistory = 4096;        // mono detector-input history for the SC EQ spectrum
+
+    struct ScopePoint
+    {
+        float inputDb = -100.0f;
+        float outputDb = -100.0f;
+        float grDb = 0.0f;
+    };
+
+    struct Telemetry
+    {
+        float inputPeakDb = -100.0f;
+        float outputPeakDb = -100.0f;
+        float detectorDb = -100.0f;
+        float gainReductionDb = 0.0f; // amount (>= 0); gainIsBoost says whether it is a lift
+        bool gainIsBoost = false;
+        float autoLufsTrimDb = 0.0f;
+        float inputLufs = -70.0f;
+        float outputLufsEst = -70.0f;
+        float crestDb = 0.0f;
+        int latencySamples = 0;
+        double sampleRate = 48000.0;
+        bool sidechainBusConnected = false;
+
+        justcomp::SourceProfile detectedProfile = justcomp::SourceProfile::Auto;
+        float detectedConfidence = 0.0f;
+
+        bool learning = false;
+        bool waitingForAudio = false;
+        float learnProgress = 0.0f;
+
+        justcomp::AutoRideOffsets ride {};
+        justcomp::CompParams baseParams {};
+        justcomp::CompParams effectiveParams {};
+    };
+
+    justCompProcessor();
+    ~justCompProcessor() override;
+
+    juce::AudioProcessorValueTreeState& parameters() { return apvts; }
+    const juce::AudioProcessorValueTreeState& parameters() const { return apvts; }
+
+    // ---- AI controls (message thread)
+    void startLearn();
+    void cancelLearn();
+    /** Stop listening early and use what was heard (needs kLearnFramesMin). */
+    void finishLearn();
+    bool canFinishLearn() const { return learnProgressState.load (std::memory_order_relaxed) * kLearnFramesNeeded >= kLearnFramesMin; }
+    bool isLearning() const { return learningState.load (std::memory_order_relaxed); }
+    bool hasLearnedModel() const { return hasLearned.load (std::memory_order_relaxed); }
+    juce::String statusLine() const;
+
+    Telemetry getTelemetry() const;
+    void copyScopeHistory (std::array<ScopePoint, kScopePoints>& dest) const;
+    void copySidechainHistory (std::array<float, kScHistory>& dest) const;
+
+    // ---- AudioProcessor
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    using juce::AudioProcessor::processBlock;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    // Factory presets are exposed as host programs; program 0 is "Init".
+    int getNumPrograms() override;
+    int getCurrentProgram() override { return currentProgram; }
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
+    void changeProgramName (int, const juce::String&) override {}
+
+    // User presets (.jcpreset XML files in userPresetFolder())
+    static juce::File userPresetFolder();
+    bool saveUserPreset (const juce::File& file);
+    bool loadUserPreset (const juce::File& file);
+    juce::String presetName() const { const juce::ScopedLock sl (stateLock); return currentPresetName; }
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+private:
+    void run() override;
+    void parameterChanged (const juce::String& parameterID, float newValue) override;
+    justcomp::CompParams readBaseParams() const;
+    void applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp = true, bool resetNeutral = false);
+    std::unique_ptr<juce::XmlElement> createStateXml();
+    void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
+    int currentProgram = 0;
+
+    juce::AudioProcessorValueTreeState apvts;
+
+    // Raw atomic parameter pointers (real-time safe)
+    std::atomic<float>* pThreshold = nullptr;
+    std::atomic<float>* pRatio = nullptr;
+    std::atomic<float>* pAttack = nullptr;
+    std::atomic<float>* pRelease = nullptr;
+    std::atomic<float>* pKnee = nullptr;
+    std::atomic<float>* pScHpf = nullptr;
+    std::atomic<float>* pMakeup = nullptr;
+    std::atomic<float>* pMix = nullptr;
+    std::atomic<float>* pBypass = nullptr;
+    std::atomic<float>* pProfile = nullptr;
+    std::atomic<float>* pAutoRide = nullptr;
+    std::atomic<float>* pIntensity = nullptr;
+    std::atomic<float>* pAutoMakeup = nullptr;
+
+    // v0.2 Pro DSP atomic parameter pointers
+    std::atomic<float>* pStyle = nullptr;
+    std::atomic<float>* pLookahead = nullptr;
+    std::atomic<float>* pStereoLink = nullptr;
+    std::atomic<float>* pOversampling = nullptr;
+    std::atomic<float>* pSoftClip = nullptr;
+    std::atomic<float>* pExtSc = nullptr;
+
+    // v0.3 detector & monitoring
+    std::atomic<float>* pMode = nullptr;
+    std::atomic<float>* pHold = nullptr;
+    std::atomic<float>* pRange = nullptr;
+    std::atomic<float>* pFloor = nullptr;
+    std::atomic<float>* pRmsMix = nullptr;
+    std::atomic<float>* pRmsLength = nullptr;
+    std::atomic<float>* pScGain = nullptr;
+    std::atomic<float>* pScHpfSlope = nullptr;
+    std::atomic<float>* pScLpfSlope = nullptr;
+    std::atomic<float>* pScBellQ = nullptr;
+    std::atomic<float>* pScBell2Hz = nullptr;
+    std::atomic<float>* pScBell2Db = nullptr;
+    std::atomic<float>* pScBell2Q = nullptr;
+    std::atomic<float>* pScShelfHz = nullptr;
+    std::atomic<float>* pScShelfDb = nullptr;
+    std::atomic<float>* pScLpf = nullptr;
+    std::atomic<float>* pScBellHz = nullptr;
+    std::atomic<float>* pScBellDb = nullptr;
+    std::atomic<float>* pStereoMode = nullptr;
+    std::atomic<float>* pListen = nullptr;
+
+    // Real-time DSP (audio thread only)
+    justcomp::Compressor compressor;
+    std::atomic<int> reportedLatency { 0 };
+    std::atomic<bool> scBusAvailable { false };
+
+    // Lock-free SPSC audio FIFO -> analyzer thread
+    static constexpr int kFifoCapacity = 65536;
+    juce::AbstractFifo audioFifo { kFifoCapacity };
+    std::vector<float> fifoL, fifoR;
+    std::atomic<double> currentSampleRate { 48000.0 };
+    std::atomic<bool> analyzerNeedsPrepare { true };
+
+    // Analyzer & AI state (owned by background thread, published via atomics)
+    justcomp::FeatureAnalyzer analyzer;
+    justcomp::AiEngine aiEngine;
+    std::atomic<bool> learnResetRequested { false };
+    std::atomic<bool> learnFinishRequested { false };
+    std::atomic<bool> learningState { false };
+    std::atomic<bool> waitingAudioState { false };
+    std::atomic<float> learnProgressState { 0.0f };
+
+    // Live Auto-Ride atomic offsets
+    std::atomic<float> rideThreshDelta { 0.0f };
+    std::atomic<float> rideAttackScale { 1.0f };
+    std::atomic<float> rideReleaseScale { 1.0f };
+    std::atomic<float> rideScHpfDelta { 0.0f };
+    std::atomic<float> rideMakeupDelta { 0.0f };
+    std::atomic<bool> rideActive { false };
+
+    // Metering atomics
+    std::atomic<float> meterInPeakDb { -100.0f };
+    std::atomic<float> meterOutPeakDb { -100.0f };
+    std::atomic<float> meterDetectorDb { -100.0f };
+    std::atomic<float> meterGrDb { 0.0f };
+    std::atomic<bool> meterGrBoost { false };
+    std::atomic<float> meterAutoLufsTrimDb { 0.0f };
+    std::atomic<float> meterInLufs { -70.0f };
+    std::atomic<float> meterCrestDb { 0.0f };
+    std::atomic<int> meterDetectedProfile { 0 };
+    std::atomic<float> meterDetectedConf { 0.0f };
+
+    // Scope ring buffer (~45 Hz columns written from audio thread)
+    std::array<ScopePoint, kScopePoints> scopeRing {};
+    std::atomic<int> scopeWriteIdx { 0 };
+
+    // Detector input history (pre sidechain EQ, mono) for the spectrum view; relaxed atomics, display only
+    std::array<std::atomic<float>, kScHistory> scRing {};
+    std::atomic<int> scRingWrite { 0 };
+    int scopeSampleAccum = 0;
+    float scopeChunkInDb = -100.0f, scopeChunkOutDb = -100.0f, scopeChunkGrDb = 0.0f;
+
+    // Learned base prediction (guarded by stateLock)
+    mutable juce::CriticalSection stateLock;
+    justcomp::AiPrediction learnedPrediction {};
+    std::atomic<bool> hasLearned { false };
+    juce::String lastSummary;
+    juce::String currentPresetName { "Init" };
+    std::atomic<int> suppressIntensityCallback { 0 };
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (justCompProcessor)
+};
