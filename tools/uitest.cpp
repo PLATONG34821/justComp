@@ -119,6 +119,12 @@ int main (int argc, char** argv)
         return 2;
     }
 
+    // No network from tests: the editor's update check stays off.
+   #if defined (_WIN32)
+    _putenv_s ("JUSTCOMP_NO_UPDATE_CHECK", "1");
+   #else
+    setenv ("JUSTCOMP_NO_UPDATE_CHECK", "1", 1);
+   #endif
     juce::ScopedJuceInitialiser_GUI gui;
     const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     outDir.createDirectory();
@@ -391,7 +397,11 @@ int main (int argc, char** argv)
                && std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 10.0f) < 0.1f,
            "A/B toggle switches cleanly back to Slot A (-10 dB)");
 
-    std::printf ("7. AI explanations & warnings\n");
+    std::printf ("7. AI explanations, warnings & update check\n");
+    check (justcomp::UpdateCheck::isNewer ("v0.4.0", "0.3.0") && ! justcomp::UpdateCheck::isNewer ("v0.3.0", "0.3.0")
+               && ! justcomp::UpdateCheck::isNewer ("v0.2.9", "0.3.0") && justcomp::UpdateCheck::isNewer ("v0.10.0", "0.9.1")
+               && ! justcomp::UpdateCheck::isNewer ("nightly", "0.3.0"),
+           "update check compares versions (v0.4.0 > 0.3.0, v0.10.0 > 0.9.1, ignores odd tags)");
     check (proc2->explanation().contains (":1") && proc2->explanation().contains ("Tested on your audio"),
            "Smart Learn explanation survives save/reload: \"" + proc2->explanation() + "\"");
     {

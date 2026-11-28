@@ -81,6 +81,17 @@ justCompEditor::justCompEditor (justCompProcessor& p)
         warningButton.setVisible (false);
     };
 
+    setupPill (updateButton, "Update", "A newer justComp is out: opens the download page", {});
+    updateButton.setVisible (false);
+    updateButton.onClick = [this] {
+        const auto v = updates->newerVersion();
+        justcomp::UpdateCheck::dismiss (v);
+        justcomp::UpdateCheck::releasePage().launchInDefaultBrowser();
+        updateButton.setVisible (false);
+        resized();
+    };
+    updates->start();
+
     // ---- Hero
     addAndMakeVisible (gauge);
     addAndMakeVisible (visualizer);
@@ -360,6 +371,8 @@ void justCompEditor::resized()
     readoutArea = hero.removeFromTop (22);
     if (warningButton.isVisible())
         warningButton.setBounds (readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2 + 60, warningButton.idealWidth (22))));
+    else if (updateButton.isVisible())
+        updateButton.setBounds (readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2, updateButton.idealWidth (22))));
     hero.removeFromTop (8);
     visualizer.setBounds (hero);
 
@@ -497,6 +510,15 @@ void justCompEditor::timerCallback()
     knob ("sc_hpf")->setEffectiveValue (eff.scHpfHz, rideOn);
     knob ("ratio")->setEffectiveValue (eff.ratio, rideOn);
 
+    const auto newer = updates->newerVersion();
+    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && ! justcomp::UpdateCheck::wasDismissed (newer);
+    if (showUpdate != updateButton.isVisible())
+    {
+        updateButton.setButtonText ("justComp " + newer + " is out");
+        updateButton.setVisible (showUpdate);
+        resized();
+    }
+
     const auto w = proc.currentWarning (lastTel);
     if (w.text != warning.text)
     {
@@ -568,7 +590,7 @@ void justCompEditor::paint (juce::Graphics& g)
             item ("AUTO", signedDb (lastTel.autoLufsTrimDb));
         g.setFont (capsFont (10.0f));
         g.setColour (Palette::faint);
-        if (! warningButton.isVisible())
+        if (! warningButton.isVisible() && ! updateButton.isVisible())
             g.drawText ("LATENCY " + juce::String (lastTel.latencySamples), readoutArea, juce::Justification::centredRight, false);
     }
 

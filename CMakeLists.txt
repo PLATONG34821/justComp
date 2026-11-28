@@ -4,11 +4,14 @@ set(JUSTCOMP_LANGUAGES C CXX)
 if(APPLE)
     list(APPEND JUSTCOMP_LANGUAGES OBJC OBJCXX)
 endif()
-project(justComp VERSION 0.1.0 LANGUAGES ${JUSTCOMP_LANGUAGES})
+project(justComp VERSION 0.3.0 LANGUAGES ${JUSTCOMP_LANGUAGES})
 
 if(WIN32)
     add_compile_definitions(NOMINMAX)
 endif()
+
+# Link the Visual C++ runtime in, so a fresh Windows needs no Redistributable (as in justStem).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,12 +55,12 @@ set(JUSTCOMP_PLUGIN_SOURCES
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
     src/plugin/ui/Theme.cpp
-    src/plugin/ui/Widgets.cpp)
+    src/plugin/ui/Widgets.cpp
+    src/io/UpdateCheck.cpp)
 
 function(justcomp_juce_settings target scope)
     target_compile_definitions(${target} ${scope}
         JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
         JUSTCOMP_VERSION="${PROJECT_VERSION}")
     target_link_libraries(${target} PRIVATE
         justcomp_core
@@ -83,6 +86,7 @@ juce_add_plugin(justComp
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    NEEDS_CURL TRUE  # Linux: the once-a-day update check (JUCE sets JUCE_USE_CURL from this)
     VST3_CATEGORIES Fx Dynamics
     LV2URI "urn:justcomp:justcomp"
     AU_MAIN_TYPE kAudioUnitType_Effect)
@@ -123,7 +127,7 @@ if(NOT MSVC)
     target_compile_options(justcomp_features PRIVATE -Wall -Wextra)
 endif()
 
-juce_add_console_app(justcomp_uitest PRODUCT_NAME "justcomp_uitest")
+juce_add_console_app(justcomp_uitest PRODUCT_NAME "justcomp_uitest" NEEDS_CURL TRUE)
 target_sources(justcomp_uitest PRIVATE tools/uitest.cpp ${JUSTCOMP_PLUGIN_SOURCES})
 justcomp_juce_settings(justcomp_uitest PRIVATE juce::juce_audio_utils juce::juce_dsp)
 target_compile_definitions(justcomp_uitest PRIVATE

@@ -1,8 +1,82 @@
 # justComp
 
-AI-assisted studio compressor plug-in (**VST3**, **AU**, **LV2**, and **Standalone**) built with **JUCE 8** and **C++20**, styled in the dark automotive-dashboard interface of sibling project `justStem`.
+justComp is an open-source compressor plug-in (**VST3**, **AU**, **LV2** and **Standalone**) with a small AI
+built in. Play your track and press **Learn**: it listens for 15 seconds, works out what it's hearing (vocal,
+drums, bass, full mix, guitar, keys, synth, strings or horns), sets the compressor up, tests those settings on
+your audio, and tells you in one sentence what it chose and why. Everything runs on your computer.
 
-## Highlights (v0.2)
+<p align="center"><img src="docs/screenshots/9-ai-page.png" width="600" alt="justComp's AI page after Smart Learn"></p>
+
+## Features
+
+- **Smart Learn:** 15 seconds of listening sets threshold, ratio, timing, knee, sidechain filters, style and more
+- **Auto-Ride:** keeps adapting threshold, timing, ratio and the sidechain filter as the song changes
+- **Match Reference:** pick a song you like; justComp compresses your track to the same loud-to-quiet feel
+- **Warnings** for clipping, heavy squashing and bass pumping, each with a one-click fix
+- 5 modes (Compress, Expand, Upward, Inflate, Shape), 4 styles (Clean, VCA, Opto, FET), 5-band sidechain EQ
+  with a live spectrum, Mid/Side, lookahead, up to 16x oversampling, soft clipper, automatic loudness matching
+- Listen to only what's removed (Delta) or to the sidechain, Undo / Redo, A/B compare, 13 presets plus your own
+
+| Main | Sidechain EQ | Transfer curve |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/3-learned-scope.png" width="260" alt="Main page with the gain reduction ring and scope"> | <img src="docs/screenshots/7-sidechain-eq.png" width="260" alt="Sidechain EQ with the detector spectrum"> | <img src="docs/screenshots/8-shape-curve.png" width="260" alt="Shape mode transfer curve"> |
+
+## Install
+
+Download from [Releases](https://github.com/PLATONG34821/justComp/releases), then rescan plug-ins in your DAW:
+
+- **macOS (installer, recommended):** open `justComp-<version>-macOS.pkg` to install the VST3 and AU plug-ins
+  (and optionally the Standalone app). The installer isn't notarized yet, so macOS blocks it on first open: go to
+  **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Manual install / Standalone (zips):**
+
+| | File | Copy to / run |
+|---|---|---|
+| **macOS** | `justComp.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
+| | `justComp.component` (AU: Logic, GarageBand) | `~/Library/Audio/Plug-Ins/Components/` |
+| | `justComp.app` (Standalone) | `/Applications/` |
+| **Windows** | `justComp.vst3` | `C:\Program Files\Common Files\VST3\` |
+| | `justComp/justComp.exe` (Standalone) | Unzip anywhere and run |
+| **Linux** | `justComp.vst3` / `justComp.lv2` | `~/.vst3/` / `~/.lv2/` |
+| | `justComp/justComp` (Standalone) | Unzip anywhere and run |
+
+**Checking a download:** each release has a `SHA256SUMS` file. Download it next to the installer or zip and run
+`shasum -a 256 -c --ignore-missing SHA256SUMS` (macOS) or `sha256sum -c --ignore-missing SHA256SUMS` (Linux); it
+should say `OK`. On Windows, compare `(Get-FileHash <zip>).Hash` in PowerShell with the zip's line in the file.
+
+**macOS (manual zip install only):** the builds aren't notarized yet, so run this once after copying:
+
+```sh
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/justComp.vst3 ~/Library/Audio/Plug-Ins/Components/justComp.component /Applications/justComp.app
+```
+
+**Updates:** justComp checks GitHub once a day for a newer release and shows a notice above the display when one
+is out. Only the latest version number is downloaded; nothing about you or your music is sent. To turn it off, set
+the environment variable `JUSTCOMP_NO_UPDATE_CHECK=1`.
+
+| OS | Requirements | Tested |
+|---|---|---|
+| **macOS** | macOS 12+, Apple Silicon | Builds, automated tests, pluginval and auval in CI (macOS 15) and locally |
+| **Windows** | Windows 10+, x64 | Builds, self-test and pluginval in CI (Windows Server 2022) |
+| **Linux** | x64 | Builds, self-test and pluginval (VST3 + LV2) in CI (Ubuntu 24.04) |
+
+Intel Macs aren't supported. Tried justComp in a DAW? Please share how it went in
+[Issues](https://github.com/PLATONG34821/justComp/issues).
+
+## How to use
+
+1. **Put justComp on a track** and play it.
+2. **Press Learn.** It listens to 15 seconds of audio (pauses don't count), or press **Finish** after 3 seconds.
+   The AI page shows what it heard and why it chose its settings. If it guessed the source wrong, pick it under
+   **Source** and press Learn again.
+3. **Turn on Auto-Ride** to let it keep adjusting as the song changes, and use **Intensity** (AI page) for more or
+   less compression.
+4. **Match Reference** (AI page, after Learn): choose a song you like and justComp matches its loud-to-quiet feel.
+5. If a **warning** appears above the display, click it to apply the fix.
+6. Fine-tune by hand on the Main, Dynamics, Sidechain and Output pages. Drag a knob (Shift for fine), double-click
+   to reset, or double-click its value to type one.
+
+## Under the hood
 
 - **Option A — 15-Second Smart Learn:** Listens to 15 s of playing audio (pauses don't count; **Finish** early after 3 s), analyzes it (or an **External Sidechain** trigger) via a lock-free analyzer FIFO, classifies the source (`Vocal / Drums / Bass / Bus / Guitar / Keys / Synth / Strings / Horns`), and configures **21 DSP parameters** (**Threshold, Ratio, Attack, Release, Auto-Release, Feedback, Spectral, Knee, Hold, Range, RMS Mix & Length, Sidechain HPF + Slope, Sidechain LPF, Sidechain High Shelf, Character Style, Lookahead, Stereo Link %, Soft Clipper, and Oversampling**) while resetting leftover preset bands cleanly. Includes **Smart Ducking** when `Ext SC` is active.
 - **Option C — Live Auto-Ride:** Continuously compares a 400 ms short-term window against the learned 15 s track baseline (or a 2.5 s phrase window when unlearned) on a background thread, smoothly riding threshold, transient attack/release ballistics, and sidechain HPF while freezing immediately on silence.
@@ -118,3 +192,10 @@ Checked on the rest of each MUSDB18-HQ test song (the part Learn never heard):
 **Match Reference** (AI page) analyses a song you pick and sets the compression so your learned audio gets the same
 loud-to-quiet spread. **Warnings** in the readout strip flag clipping, heavy squashing or bass pumping, with a
 one-click fix.
+
+## License
+
+justComp is free software under the [GNU Affero General Public License v3.0](LICENSE), like its sibling project
+[justStem](https://github.com/PLATONG34821/justStem). It uses [JUCE](https://juce.com) (AGPLv3).
+The Smart Learn model is trained on MUSDB18-HQ (non-commercial use only) and Slakh2100 (CC BY 4.0); see
+*Training the Smart Learn model* above.
