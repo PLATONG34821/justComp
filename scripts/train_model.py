@@ -59,7 +59,10 @@ def sigmoid(x: float) -> float:
 
 
 def rule_targets(cls: int, feats: list[float]) -> list[float]:
-    """Hand-written engineering rules: features of one source -> 14 normalised parameter targets.
+    """Engineering rules: features of one source -> 14 normalised parameter targets.
+    Ratio / attack / release ranges follow published starting points (MusicRadar & bonedo cheat sheets, Dummies,
+    Waves / UA / Native Instruments bus-compression guides, iZotope guitar compression; checked 2026-11), scaled
+    within each range by how dynamic and transient the measured source is.
     Used as the settings teacher for both synthetic and real (measured) feature vectors."""
     crest, spread = feats[5], feats[6]
     trans_density, attack_sharp, decay_rate = feats[7], feats[8], feats[9]
@@ -97,9 +100,9 @@ def rule_targets(cls: int, feats: list[float]) -> list[float]:
         sc_shelf_db = 0.0
     elif cls == 2:  # BASS: anti-flutter Hold + ~2 kHz SC LPF (ignores fret clank) + sub RMS smoothing
         target_gr = clamp(4.8 + 0.24 * spread + 0.12 * (crest - 6.0), 4.5, 8.5)
-        ratio = clamp(3.8 + 0.18 * spread, 3.8, 6.8)
+        ratio = clamp(4.0 + 0.18 * spread, 4.0, 7.0)
         attack_ms = clamp(11.0 + 1.2 * (attack_sharp - 2.0), 9.0, 24.0)
-        release_ms = clamp(165.0 + 115.0 * (sub_ratio - 0.45) - 5.0 * trans_density, 145.0, 275.0)
+        release_ms = clamp(140.0 + 80.0 * (sub_ratio - 0.45) - 5.0 * trans_density, 90.0, 200.0)
         knee_db = clamp(6.0 + 0.25 * spread, 5.0, 9.5)
         sc_hpf = 20.0
         lookahead_ms = clamp(1.2 + 0.15 * (crest - 5.0), 1.0, 2.5)
@@ -111,10 +114,10 @@ def rule_targets(cls: int, feats: list[float]) -> list[float]:
         sc_lpf = clamp(2600.0 - 4500.0 * mid_ratio, 1500.0, 3200.0)
         sc_shelf_db = 0.0
     elif cls == 4:  # GUITAR: Opto evening, attack slow enough to keep the pick, a little lookahead
-        target_gr = clamp(3.5 + 0.15 * spread + 0.08 * (crest - 10.0), 3.0, 6.0)
-        ratio = clamp(3.0 + 0.10 * spread, 3.0, 4.5)
-        attack_ms = clamp(12.0 + 0.8 * (attack_sharp - 4.0), 8.0, 22.0)
-        release_ms = clamp(150.0 - 10.0 * trans_density, 90.0, 190.0)
+        target_gr = clamp(2.5 + 0.12 * spread + 0.06 * (crest - 10.0), 2.0, 4.5)
+        ratio = clamp(2.5 + 0.08 * spread, 2.5, 4.0)
+        attack_ms = clamp(30.0 + 1.5 * (attack_sharp - 4.0), 20.0, 50.0)
+        release_ms = clamp(190.0 - 10.0 * trans_density, 120.0, 200.0)
         knee_db = clamp(6.0 + 0.2 * spread, 5.0, 10.0)
         sc_hpf = clamp(90.0 + 150.0 * sub_ratio, 90.0, 150.0)
         lookahead_ms = 0.8
@@ -127,9 +130,9 @@ def rule_targets(cls: int, feats: list[float]) -> list[float]:
         sc_shelf_db = clamp((high_ratio - 0.10) * 20.0, 0.0, 3.0)
     elif cls == 5:  # KEYS: clean and gentle, slow attack and release so notes ring naturally
         target_gr = clamp(2.5 + 0.12 * spread + 0.06 * (crest - 12.0), 2.0, 4.5)
-        ratio = clamp(2.0 + 0.06 * spread, 2.0, 3.0)
-        attack_ms = clamp(20.0 + 0.8 * (crest - 12.0), 12.0, 32.0)
-        release_ms = clamp(220.0 - 15.0 * trans_density + 25.0 * (decay_rate < 1.0), 140.0, 280.0)
+        ratio = clamp(2.5 + 0.06 * spread, 2.5, 3.5)
+        attack_ms = clamp(30.0 + 1.5 * (crest - 12.0), 20.0, 60.0)
+        release_ms = clamp(160.0 - 12.0 * trans_density + 20.0 * (decay_rate < 1.0), 100.0, 200.0)
         knee_db = clamp(9.0 + 0.2 * spread, 8.0, 13.0)
         sc_hpf = clamp(60.0 + 120.0 * sub_ratio, 60.0, 120.0)
         lookahead_ms = 1.0
@@ -156,10 +159,10 @@ def rule_targets(cls: int, feats: list[float]) -> list[float]:
         sc_lpf = 20000.0
         sc_shelf_db = 0.0
     elif cls == 7:  # STRINGS: slow Opto with heavy RMS so swells are smoothed, never pumped
-        target_gr = clamp(2.5 + 0.12 * spread, 2.0, 4.5)
-        ratio = clamp(2.0 + 0.05 * spread, 2.0, 2.8)
-        attack_ms = clamp(28.0 + 0.5 * (crest - 10.0), 20.0, 42.0)
-        release_ms = clamp(260.0 - 12.0 * trans_density, 180.0, 360.0)
+        target_gr = clamp(2.0 + 0.10 * spread, 1.5, 3.5)
+        ratio = clamp(2.0 + 0.06 * spread, 2.0, 3.0)
+        attack_ms = clamp(18.0 + 0.5 * (crest - 10.0), 10.0, 30.0)
+        release_ms = clamp(170.0 - 10.0 * trans_density, 100.0, 220.0)
         knee_db = clamp(11.0 + 0.2 * spread, 10.0, 15.0)
         sc_hpf = clamp(70.0 + 120.0 * sub_ratio, 70.0, 130.0)
         lookahead_ms = 1.5
@@ -171,8 +174,8 @@ def rule_targets(cls: int, feats: list[float]) -> list[float]:
         sc_lpf = 20000.0
         sc_shelf_db = 0.0
     elif cls == 8:  # HORNS: fast enough to tame blasts, keeps the bite, shelf eases the brassy top
-        target_gr = clamp(3.5 + 0.15 * spread + 0.08 * (crest - 11.0), 3.0, 6.0)
-        ratio = clamp(3.0 + 0.10 * spread, 3.0, 4.5)
+        target_gr = clamp(3.5 + 0.15 * spread + 0.08 * (crest - 11.0), 3.0, 6.5)
+        ratio = clamp(4.0 + 0.15 * spread, 4.0, 7.0)
         attack_ms = clamp(8.0 + 0.5 * (attack_sharp - 4.0), 5.0, 14.0)
         release_ms = clamp(140.0 - 8.0 * trans_density, 90.0, 180.0)
         knee_db = clamp(7.0 + 0.2 * spread, 6.0, 11.0)
