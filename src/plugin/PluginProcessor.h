@@ -79,7 +79,7 @@ public:
     /** Stop listening early and use what was heard (needs kLearnFramesMin). */
     void finishLearn();
     bool canFinishLearn() const { return learnProgressState.load (std::memory_order_relaxed) * kLearnFramesNeeded >= kLearnFramesMin; }
-    bool isLearning() const { return learningState.load (std::memory_order_relaxed); }
+    bool isLearning() const { return learningState.load (std::memory_order_relaxed) || learnApplying.load (std::memory_order_relaxed); }
     bool hasLearnedModel() const { return hasLearned.load (std::memory_order_relaxed); }
     juce::String statusLine() const;
     juce::String explanation() const;
@@ -212,6 +212,7 @@ private:
     std::atomic<bool> learnResetRequested { false };
     std::atomic<bool> learnFinishRequested { false };
     std::atomic<bool> learningState { false };
+    std::atomic<bool> learnApplying { false };
     std::atomic<bool> waitingAudioState { false };
     std::atomic<float> learnProgressState { 0.0f };
 

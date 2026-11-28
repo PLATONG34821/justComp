@@ -478,6 +478,7 @@ void justCompProcessor::startLearn()
     learnProgressState.store (0.0f, std::memory_order_relaxed);
     waitingAudioState.store (true, std::memory_order_relaxed);
     learnFinishRequested.store (false, std::memory_order_relaxed);
+    learnApplying.store (false, std::memory_order_release);
     learnResetRequested.store (true, std::memory_order_release);
     learningState.store (true, std::memory_order_release);
     notify();
@@ -487,6 +488,7 @@ void justCompProcessor::startLearn()
 void justCompProcessor::cancelLearn()
 {
     learningState.store (false, std::memory_order_release);
+    learnApplying.store (false, std::memory_order_release);
     waitingAudioState.store (false, std::memory_order_relaxed);
     learnProgressState.store (0.0f, std::memory_order_relaxed);
     sendChangeMessage();
@@ -775,7 +777,9 @@ void justCompProcessor::run()
             if (activeFrames >= kLearnFramesNeeded
                 || (activeFrames >= kLearnFramesMin && learnFinishRequested.load (std::memory_order_acquire)))
             {
-                // Stop here, not in the async apply below, so this can't fire twice while that is pending.
+                // Stop capturing here so this can't fire twice, but keep isLearning() true until the
+                // refined settings have been applied on the message thread.
+                learnApplying.store (true, std::memory_order_release);
                 learningState.store (false, std::memory_order_release);
                 learnFinishRequested.store (false, std::memory_order_relaxed);
                 learnProgressState.store (1.0f, std::memory_order_relaxed);
@@ -807,7 +811,8 @@ void justCompProcessor::run()
 
                 auto guard = alive;
                 juce::MessageManager::callAsync ([this, guard, params = pred.params, smartDuck = pred.smartDucking] {
-                    if (! guard->load (std::memory_order_acquire))
+                    if (! guard->load (std::memory_order_acquire)
+                        || ! learnApplying.load (std::memory_order_acquire))
                         return;
                     if (smartDuck)
                     {
@@ -819,6 +824,7 @@ void justCompProcessor::run()
                         }
                     }
                     applyCompParamsToHost (params, true, true);
+                    learnApplying.store (false, std::memory_order_release);
                     learningState.store (false, std::memory_order_release);
                     waitingAudioState.store (false, std::memory_order_relaxed);
                     sendChangeMessage();
@@ -892,7 +898,7 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
     t.detectedProfile    = (justcomp::SourceProfile) meterDetectedProfile.load (std::memory_order_relaxed);
     t.detectedConfidence = meterDetectedConf.load (std::memory_order_relaxed);
 
-    t.learning        = learningState.load (std::memory_order_relaxed);
+    t.learning        = isLearning();
     t.waitingForAudio = waitingAudioState.load (std::memory_order_relaxed);
     t.learnProgress   = learnProgressState.load (std::memory_order_relaxed);
 

@@ -223,13 +223,14 @@ int main (int argc, char** argv)
     learnBtn->triggerClick();
     pumpMs (60);
     int blocksFed = 0;
-    while (proc->isLearning() && blocksFed < 2000)
+    while (proc->isLearning() && proc->getTelemetry().learnProgress < 1.0f && blocksFed < 2000)
     {
         synth.fillBlock (block, 0.9f);
         proc->processBlock (block, midi);
         if (++blocksFed % 16 == 0) pumpMs (10);
     }
-    pumpMs (150);
+    for (int waited = 0; proc->isLearning() && waited < 5000; waited += 50)
+        pumpMs (50);
     const double heardSec = blocksFed * 512.0 / 48000.0;
     check (! proc->isLearning() && heardSec > 14.5 && heardSec < 16.5,
            "Smart Learn completes by itself after " + juce::String (heardSec, 1) + " s of audio");
