@@ -67,8 +67,8 @@ function(justcomp_juce_settings target scope)
         ${ARGN})
 endfunction()
 
-# ---------------------------------------------------------------- the plug-in (VST3 / AU / Standalone)
-set(JUSTCOMP_FORMATS VST3 LV2 Standalone)
+# ---------------------------------------------------------------- the plug-in (VST3, plus AU on macOS)
+set(JUSTCOMP_FORMATS VST3)
 if(APPLE)
     list(APPEND JUSTCOMP_FORMATS AU)
 endif()
@@ -88,7 +88,6 @@ juce_add_plugin(justComp
     COPY_PLUGIN_AFTER_BUILD FALSE
     NEEDS_CURL TRUE  # Linux: the once-a-day update check (JUCE sets JUCE_USE_CURL from this)
     VST3_CATEGORIES Fx Dynamics
-    LV2URI "urn:justcomp:justcomp"
     AU_MAIN_TYPE kAudioUnitType_Effect)
 
 target_sources(justComp PRIVATE ${JUSTCOMP_PLUGIN_SOURCES})
@@ -103,15 +102,11 @@ target_link_libraries(justComp PUBLIC
 if(APPLE)
     justcomp_package(justComp_VST3 INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/VST3")
     justcomp_package(justComp_AU INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/Components")
-    justcomp_package(justComp_LV2 INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/LV2")
 elseif(WIN32)
     justcomp_package(justComp_VST3)
-    justcomp_package(justComp_LV2)
 else()
     justcomp_package(justComp_VST3 INSTALL_DIR "$ENV{HOME}/.vst3")
-    justcomp_package(justComp_LV2 INSTALL_DIR "$ENV{HOME}/.lv2")
 endif()
-justcomp_package(justComp_Standalone)
 
 # ---------------------------------------------------------------- developer tests
 add_executable(justcomp_selftest tools/selftest.cpp)

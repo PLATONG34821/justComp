@@ -1,6 +1,6 @@
 # justComp
 
-justComp is an open-source compressor plug-in (**VST3**, **AU**, **LV2** and **Standalone**) with a small AI
+justComp is an open-source compressor plug-in (**VST3** and **AU**) with a small AI
 built in. Play your track and press **Learn**: it listens for 15 seconds, works out what it's hearing (vocal,
 drums, bass, full mix, guitar, keys, synth, strings or horns), sets the compressor up, tests those settings on
 your audio, and tells you in one sentence what it chose and why. Everything runs on your computer.
@@ -25,20 +25,17 @@ your audio, and tells you in one sentence what it chose and why. Everything runs
 
 Download from [Releases](https://github.com/PLATONG34821/justComp/releases), then rescan plug-ins in your DAW:
 
-- **macOS (installer, recommended):** open `justComp-<version>-macOS.pkg` to install the VST3 and AU plug-ins
-  (and optionally the Standalone app). The installer isn't notarized yet, so macOS blocks it on first open: go to
+- **macOS (installer, recommended):** open `justComp-<version>-macOS.pkg` to install the VST3 and AU plug-ins.
+  The installer isn't notarized yet, so macOS blocks it on first open: go to
   **System Settings → Privacy & Security** and click **Open Anyway**.
-- **Manual install / Standalone (zips):**
+- **Manual install (zips):**
 
 | | File | Copy to / run |
 |---|---|---|
 | **macOS** | `justComp.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
 | | `justComp.component` (AU: Logic, GarageBand) | `~/Library/Audio/Plug-Ins/Components/` |
-| | `justComp.app` (Standalone) | `/Applications/` |
 | **Windows** | `justComp.vst3` | `C:\Program Files\Common Files\VST3\` |
-| | `justComp/justComp.exe` (Standalone) | Unzip anywhere and run |
-| **Linux** | `justComp.vst3` / `justComp.lv2` | `~/.vst3/` / `~/.lv2/` |
-| | `justComp/justComp` (Standalone) | Unzip anywhere and run |
+| **Linux** | `justComp.vst3` | `~/.vst3/` |
 
 **Checking a download:** each release has a `SHA256SUMS` file. Download it next to the installer or zip and run
 `shasum -a 256 -c --ignore-missing SHA256SUMS` (macOS) or `sha256sum -c --ignore-missing SHA256SUMS` (Linux); it
@@ -47,7 +44,7 @@ should say `OK`. On Windows, compare `(Get-FileHash <zip>).Hash` in PowerShell w
 **macOS (manual zip install only):** the builds aren't notarized yet, so run this once after copying:
 
 ```sh
-xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/justComp.vst3 ~/Library/Audio/Plug-Ins/Components/justComp.component /Applications/justComp.app
+xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/justComp.vst3 ~/Library/Audio/Plug-Ins/Components/justComp.component
 ```
 
 **Updates:** justComp checks GitHub once a day for a newer release and shows a notice above the display when one
@@ -58,7 +55,7 @@ the environment variable `JUSTCOMP_NO_UPDATE_CHECK=1`.
 |---|---|---|
 | **macOS** | macOS 12+, Apple Silicon | Builds, automated tests, pluginval and auval in CI (macOS 15) and locally |
 | **Windows** | Windows 10+, x64 | Builds, self-test and pluginval in CI (Windows Server 2022) |
-| **Linux** | x64 | Builds, self-test and pluginval (VST3 + LV2) in CI (Ubuntu 24.04) |
+| **Linux** | x64 | Builds, self-test and pluginval in CI (Ubuntu 24.04) |
 
 Intel Macs aren't supported. Tried justComp in a DAW? Please share how it went in
 [Issues](https://github.com/PLATONG34821/justComp/issues).

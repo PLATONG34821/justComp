@@ -1,6 +1,6 @@
 # Builds and tests justComp on macOS, Windows and Linux, and uploads the plug-ins (adapted from justStem).
-# Pushing a v* tag (matching the CMake version, e.g. v0.0.1) also zips each plug-in format and the
-# Standalone app, builds the macOS .pkg installer, and creates a draft GitHub release with SHA256SUMS.
+# Pushing a v* tag (matching the CMake version, e.g. v0.0.1) also zips each plug-in format (VST3, and AU
+# on macOS), builds the macOS .pkg installer, and creates a draft GitHub release with SHA256SUMS.
 name: build
 
 on:
@@ -70,10 +70,6 @@ jobs:
           RUN=""
           if [ "$RUNNER_OS" = "Linux" ]; then RUN="xvfb-run -a"; fi
           $RUN "$PV" --strictness-level 10 --validate-in-process --validate build/justComp_artefacts/Release/VST3/justComp.vst3
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            # The build also installs the LV2 to ~/.lv2; LV2 hosts load one copy per URI, so validate that one.
-            $RUN "$PV" --strictness-level 10 --validate-in-process --validate "$HOME/.lv2/justComp.lv2"
-          fi
 
       - name: AU validation (macOS)
         if: runner.os == 'macOS'
@@ -88,9 +84,7 @@ jobs:
           name: justComp-${{ matrix.name }}
           path: |
             build/justComp_artefacts/Release/VST3
-            build/justComp_artefacts/Release/LV2
             build/justComp_artefacts/Release/AU
-            build/justComp_artefacts/Release/Standalone
             build/screenshots
           if-no-files-found: error
 
@@ -113,18 +107,7 @@ jobs:
             else (cd "$1" && zip -qry "$zip" "$2"); fi
           }
           pack VST3 justComp.vst3 VST3
-          pack LV2 justComp.lv2 LV2
-          if [ "$RUNNER_OS" = macOS ]; then
-            pack AU justComp.component AU
-            pack Standalone justComp.app Standalone
-          else
-            # Windows and Linux Standalone builds place loose files in Standalone/; wrap them in justComp/.
-            wrap="$PWD/.pack-standalone"; rm -rf "$wrap"; mkdir -p "$wrap"
-            cp -R Standalone "$wrap/justComp"
-            rm -f "$wrap/justComp/"*.exp "$wrap/justComp/"*.lib # MSVC link leftovers, not needed to run
-            (cd "$wrap" && if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip -bd "$out/justComp-$ver-${{ matrix.name }}-Standalone.zip" justComp >/dev/null; else zip -qry "$out/justComp-$ver-${{ matrix.name }}-Standalone.zip" justComp; fi)
-            rm -rf "$wrap"
-          fi
+          if [ "$RUNNER_OS" = macOS ]; then pack AU justComp.component AU; fi
           ls -l "$out"
 
       - name: Build macOS installer (.pkg)
@@ -137,10 +120,9 @@ jobs:
           stage="$PWD/build/pkg-stage"
           rm -rf "$stage"
           art="$PWD/build/justComp_artefacts/Release"
-          for kind in vst3 au standalone; do mkdir -p "$stage/roots/$kind" "$stage/scripts/$kind"; done
+          for kind in vst3 au; do mkdir -p "$stage/roots/$kind" "$stage/scripts/$kind"; done
           ditto "$art/VST3/justComp.vst3" "$stage/roots/vst3/justComp.vst3"
           ditto "$art/AU/justComp.component" "$stage/roots/au/justComp.component"
-          ditto "$art/Standalone/justComp.app" "$stage/roots/standalone/justComp.app"
 
           make_postinstall() {
             cat > "$1" <<EOS
@@ -154,7 +136,6 @@ jobs:
           }
           make_postinstall "$stage/scripts/vst3/postinstall" "justComp.vst3"
           make_postinstall "$stage/scripts/au/postinstall" "justComp.component"
-          make_postinstall "$stage/scripts/standalone/postinstall" "justComp.app"
 
           build_component() {
             local kind="$1" id="$2" loc="$3"
@@ -167,7 +148,6 @@ jobs:
           }
           build_component vst3 com.justcomp.justcomp.vst3 /Library/Audio/Plug-Ins/VST3
           build_component au com.justcomp.justcomp.au /Library/Audio/Plug-Ins/Components
-          build_component standalone com.justcomp.justcomp.standalone /Applications
 
           cat > "$stage/distribution.xml" <<EOS
           <?xml version="1.0" encoding="utf-8"?>
@@ -178,7 +158,6 @@ jobs:
               <choices-outline>
                   <line choice="vst3"/>
                   <line choice="au"/>
-                  <line choice="standalone"/>
               </choices-outline>
               <choice id="vst3" title="VST3 Plug-in" description="Installs justComp.vst3 to Library/Audio/Plug-Ins/VST3">
                   <pkg-ref id="com.justcomp.justcomp.vst3"/>
@@ -186,12 +165,8 @@ jobs:
               <choice id="au" title="Audio Unit (AU) Plug-in" description="Installs justComp.component to Library/Audio/Plug-Ins/Components (Logic, GarageBand)">
                   <pkg-ref id="com.justcomp.justcomp.au"/>
               </choice>
-              <choice id="standalone" title="Standalone App" description="Installs justComp.app to Applications" selected="false">
-                  <pkg-ref id="com.justcomp.justcomp.standalone"/>
-              </choice>
               <pkg-ref id="com.justcomp.justcomp.vst3" version="$cmake_ver">vst3.pkg</pkg-ref>
               <pkg-ref id="com.justcomp.justcomp.au" version="$cmake_ver">au.pkg</pkg-ref>
-              <pkg-ref id="com.justcomp.justcomp.standalone" version="$cmake_ver">standalone.pkg</pkg-ref>
           </installer-gui-script>
           EOS
 
