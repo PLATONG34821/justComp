@@ -154,7 +154,9 @@ private:
     std::atomic<float>* pRelease = nullptr;
     std::atomic<float>* pKnee = nullptr;
     std::atomic<float>* pScHpf = nullptr;
+    std::atomic<float>* pInputGain = nullptr;
     std::atomic<float>* pMakeup = nullptr;
+    std::atomic<float>* pOutputGain = nullptr;
     std::atomic<float>* pMix = nullptr;
     std::atomic<float>* pBypass = nullptr;
     std::atomic<float>* pProfile = nullptr;

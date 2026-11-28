@@ -104,6 +104,37 @@ int main()
         check (std::fabs (Compressor::softClipSample (0.5f) - 0.5f) < 1e-6f
                    && Compressor::softClipSample (4.0f) < 0.990f && Compressor::softClipSample (-4.0f) > -0.990f,
                "tanh soft clipper linear below -2.15 dBFS and bounded under -0.1 dBFS ceiling");
+
+        // Input & Output gain trims + unity bypass
+        {
+            Compressor cIn, cOut, cByp;
+            cIn.prepare (sr); cOut.prepare (sr); cByp.prepare (sr);
+            CompParams pIn = p;  pIn.inputGainDb = 6.0f; // -10 dBFS + 6 dB = -4 dBFS -> 18 dB over -22 dB -> 13.5 dB GR
+            CompParams pOut = p; pOut.outputGainDb = -6.0f;
+            CompParams pByp = p; pByp.inputGainDb = 12.0f; pByp.outputGainDb = -12.0f; pByp.bypass = true;
+            cIn.setParams (pIn, true); cOut.setParams (pOut, true); cByp.setParams (pByp, true);
+            std::vector<float> il ((std::size_t) sr), ir ((std::size_t) sr);
+            std::vector<float> ol ((std::size_t) sr), or_ ((std::size_t) sr);
+            std::vector<float> bl ((std::size_t) sr), br ((std::size_t) sr);
+            for (int i = 0; i < sr; ++i)
+                il[i] = ir[i] = ol[i] = or_[i] = bl[i] = br[i] = amp * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * i / sr);
+            const auto mIn  = cIn.process (il.data(), ir.data(), (std::size_t) sr);
+            const auto mOut = cOut.process (ol.data(), or_.data(), (std::size_t) sr);
+            cByp.process (bl.data(), br.data(), (std::size_t) sr);
+            float outPk = 0.0f, bypPk = 0.0f;
+            for (int i = sr / 2; i < sr; ++i)
+            {
+                outPk = std::max (outPk, std::fabs (ol[(std::size_t) i]));
+                bypPk = std::max (bypPk, std::fabs (bl[(std::size_t) i]));
+            }
+            const float outPkDb = 20.0f * std::log10 (outPk);
+            const float bypPkDb = 20.0f * std::log10 (bypPk);
+            check (mIn.gainReductionDb > 13.0f && mIn.gainReductionDb < 14.0f
+                       && std::fabs (outPkDb - (-25.0f)) < 0.45f && mOut.gainReductionDb < 9.5f
+                       && std::fabs (bypPkDb - (-10.0f)) < 0.05f,
+                   "Input (+6 dB -> " + std::to_string (mIn.gainReductionDb) + " dB GR), Output (-6 dB -> "
+                       + std::to_string (outPkDb) + " dBFS) & unity bypass (" + std::to_string (bypPkDb) + " dBFS)");
+        }
     }
 
     std::printf ("2. Linear-Phase 2x/4x/8x/16x Oversampling, Lookahead PDC, Dual-Mono & Sidechain\n");

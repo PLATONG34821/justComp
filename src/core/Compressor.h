@@ -89,7 +89,9 @@ struct CompParams
     float releaseMs = 120.0f;    // [10, 1000] ms
     float kneeDb = 6.0f;         // [0, 18] dB
     float scHpfHz = 60.0f;       // [20, 400] Hz (<= 20.5 Hz bypasses sidechain HPF)
+    float inputGainDb = 0.0f;    // [-24, 24] dB pre-compressor input trim
     float makeupDb = 0.0f;       // [-12, 24] dB manual makeup / trim
+    float outputGainDb = 0.0f;   // [-24, 24] dB post-mix output trim
     float mix = 1.0f;            // [0, 1] dry/wet
 
     // v0.2 Pro DSP capabilities
@@ -243,7 +245,9 @@ private:
     float sAttackMs = 10.0f;
     float sReleaseMs = 120.0f;
     float sKneeDb = 6.0f;
+    float sInputGainDb = 0.0f;
     float sMakeupDb = 0.0f;
+    float sOutputGainDb = 0.0f;
     float sMix = 1.0f;
     float sStereoLink = 1.0f;
     float sSpectral = 0.0f;

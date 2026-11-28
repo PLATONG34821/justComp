@@ -162,7 +162,9 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     setupToggle (extScToggle, "ext_sc", "Drive the detector from the DAW's sidechain input", extScAttachment);
 
     // ---- OUTPUT
-    addKnob ("lookahead", "Lookahead", [] (float v) { return v <= 0.05f ? juce::String ("Off") : ms (v); }, false, Page::Output);
+    addKnob ("input_gain",  "Input",     signedDb, true, Page::Output);
+    addKnob ("output_gain", "Output",    signedDb, true, Page::Output);
+    addKnob ("lookahead",   "Lookahead", [] (float v) { return v <= 0.05f ? juce::String ("Off") : ms (v); }, false, Page::Output);
     addMenu (osMenu, "oversampling", "Oversampling").setTooltip ("Higher = less aliasing from saturation and clipping, more CPU");
     addMenu (osPhaseMenu, "os_phase", "Phase").setTooltip ("Linear (phase-pure for parallel Mix) or Minimum (0-sample latency, zero pre-ringing)");
     addMenu (listenMenu, "listen", "Listen").setTooltip ("Output, Delta (only what the processor changes) or SC (the detector signal)");

@@ -20,7 +20,7 @@ are listed under **just**.
 - **Warnings:** flags clipping, heavy squashing and bass pumping above the display, each with a one-click fix
 - **5 modes & 4 styles:** Compress, Expand (gate), Upward, Inflate and Shape; Clean, VCA, Opto and FET characters, with optional Feedback detection, Auto-Release and 4-band spectral taming
 - **Sidechain & routing:** 5-band sidechain EQ (HPF, LPF, two bells and a high shelf) with a live spectrum, external sidechain (with Smart Ducking when learned), L/R, M/S, Mid Only or Side Only processing, and 0–100% stereo link
-- **Output & workflow:** up to 20 ms lookahead, 1x–16x oversampling (Linear or zero-latency Minimum phase), soft clipper, automatic LUFS loudness matching, Output / Delta / Sidechain listen, Undo / Redo, A/B compare, and 13 factory presets plus your own
+- **Output & workflow:** ±24 dB Input and Output trims, up to 20 ms lookahead, 1x–16x oversampling (Linear or zero-latency Minimum phase), soft clipper, automatic LUFS loudness matching, Output / Delta / Sidechain listen, Undo / Redo, A/B compare, and 13 factory presets plus your own
 
 | Learning | AI | Auto-Ride |
 |:---:|:---:|:---:|

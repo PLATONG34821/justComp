@@ -52,8 +52,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
     }
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "input_gain", 1 }, "Input Gain",
+        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "makeup", 1 }, "Makeup",
         juce::NormalisableRange<float> (-12.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "output_gain", 1 }, "Output Gain",
+        juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -220,7 +230,9 @@ justCompProcessor::justCompProcessor()
     pRelease      = apvts.getRawParameterValue ("release");
     pKnee         = apvts.getRawParameterValue ("knee");
     pScHpf        = apvts.getRawParameterValue ("sc_hpf");
+    pInputGain    = apvts.getRawParameterValue ("input_gain");
     pMakeup       = apvts.getRawParameterValue ("makeup");
+    pOutputGain   = apvts.getRawParameterValue ("output_gain");
     pMix          = apvts.getRawParameterValue ("mix");
     pBypass       = apvts.getRawParameterValue ("bypass");
     pProfile      = apvts.getRawParameterValue ("profile");
@@ -325,7 +337,9 @@ justcomp::CompParams justCompProcessor::readBaseParams() const
     p.releaseMs         = pRelease->load (std::memory_order_relaxed);
     p.kneeDb            = pKnee->load (std::memory_order_relaxed);
     p.scHpfHz           = pScHpf->load (std::memory_order_relaxed);
+    p.inputGainDb       = pInputGain->load (std::memory_order_relaxed);
     p.makeupDb          = pMakeup->load (std::memory_order_relaxed);
+    p.outputGainDb      = pOutputGain->load (std::memory_order_relaxed);
     p.mix               = pMix->load (std::memory_order_relaxed) * 0.01f;
     p.style             = (justcomp::CompStyle) std::clamp ((int) std::round (pStyle->load (std::memory_order_relaxed)), 0, 3);
     p.lookaheadMs       = pLookahead->load (std::memory_order_relaxed);
@@ -386,28 +400,29 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const auto base = readBaseParams();
     const bool useExtSc = base.extSidechain && extScL != nullptr;
 
-    // 1. Push detector source (External Sidechain when active, else Main Input) into lock-free AI FIFO.
+    // 1. Push detector source (External Sidechain when active, else Main Input with Input Gain) into lock-free AI FIFO.
     {
         const float* srcL = useExtSc ? extScL : left;
         const float* srcR = useExtSc ? (extScR != nullptr ? extScR : extScL) : (right != nullptr ? right : left);
+        const float srcGain = useExtSc ? 1.0f : std::pow (10.0f, base.inputGainDb * 0.05f);
         int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
         audioFifo.prepareToWrite (n, s1, n1, s2, n2);
-        if (n1 > 0)
+        for (int i = 0; i < n1; ++i)
         {
-            std::copy_n (srcL, n1, fifoL.data() + s1);
-            std::copy_n (srcR, n1, fifoR.data() + s1);
+            fifoL[(std::size_t) (s1 + i)] = srcL[i] * srcGain;
+            fifoR[(std::size_t) (s1 + i)] = srcR[i] * srcGain;
         }
-        if (n2 > 0)
+        for (int i = 0; i < n2; ++i)
         {
-            std::copy_n (srcL + n1, n2, fifoL.data() + s2);
-            std::copy_n (srcR + n1, n2, fifoR.data() + s2);
+            fifoL[(std::size_t) (s2 + i)] = srcL[n1 + i] * srcGain;
+            fifoR[(std::size_t) (s2 + i)] = srcR[n1 + i] * srcGain;
         }
         audioFifo.finishedWrite (n1 + n2);
 
         int w = scRingWrite.load (std::memory_order_relaxed);
         for (int i = 0; i < n; ++i)
         {
-            scRing[(std::size_t) w].store (0.5f * (srcL[i] + srcR[i]), std::memory_order_relaxed);
+            scRing[(std::size_t) w].store (0.5f * (srcL[i] + srcR[i]) * srcGain, std::memory_order_relaxed);
             w = (w + 1) % kScHistory;
         }
         scRingWrite.store (w, std::memory_order_release);
@@ -924,9 +939,9 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
 
     const float totalMakeup = t.effectiveParams.makeupDb + t.autoLufsTrimDb;
     t.outputLufsEst = t.inputLufs > -68.0f
-        ? t.inputLufs + (t.baseParams.bypass ? 0.0f
+        ? t.inputLufs + (t.baseParams.bypass ? -t.effectiveParams.inputGainDb
                          : ((t.gainIsBoost ? 0.65f : -0.65f) * t.gainReductionDb + totalMakeup)
-                               * t.effectiveParams.mix)
+                               * t.effectiveParams.mix + t.effectiveParams.outputGainDb)
         : -70.0f;
     return t;
 }
@@ -1254,7 +1269,7 @@ const std::vector<FactoryPreset>& factoryPresets()
 }
 
 constexpr const char* kPresetParamIds[] {
-    "threshold", "ratio", "attack", "release", "knee", "sc_hpf", "makeup", "mix", "bypass", "auto_makeup",
+    "threshold", "ratio", "attack", "release", "knee", "sc_hpf", "input_gain", "makeup", "output_gain", "mix", "bypass", "auto_makeup",
     "style", "lookahead", "stereo_link", "oversampling", "os_phase", "soft_clip", "ext_sc",
     "mode", "hold", "range", "floor", "rms_mix", "rms_length", "auto_release", "feedback", "spectral",
     "sc_gain", "sc_lpf", "sc_bell_freq", "sc_bell_gain", "stereo_mode", "listen",

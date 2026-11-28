@@ -100,7 +100,9 @@ void Compressor::reset()
     sAttackMs = target.attackMs;
     sReleaseMs = target.releaseMs;
     sKneeDb = target.kneeDb;
+    sInputGainDb = target.inputGainDb;
     sMakeupDb = target.makeupDb;
+    sOutputGainDb = target.outputGainDb;
     sMix = target.mix;
     sStereoLink = target.stereoLink;
     sSpectral = target.spectral;
@@ -115,7 +117,9 @@ void Compressor::setParams (const CompParams& p, bool snap)
     target.releaseMs         = clampf (p.releaseMs, 10.0f, 1000.0f);
     target.kneeDb            = clampf (p.kneeDb, 0.0f, 18.0f);
     target.scHpfHz           = clampf (p.scHpfHz, 20.0f, 400.0f);
+    target.inputGainDb       = clampf (p.inputGainDb, -24.0f, 24.0f);
     target.makeupDb          = clampf (p.makeupDb, -12.0f, 24.0f);
+    target.outputGainDb      = clampf (p.outputGainDb, -24.0f, 24.0f);
     target.mix               = clampf (p.mix, 0.0f, 1.0f);
     target.style             = p.style;
     target.lookaheadMs       = clampf (p.lookaheadMs, 0.0f, 20.0f);
@@ -167,7 +171,9 @@ void Compressor::setParams (const CompParams& p, bool snap)
         sAttackMs    = target.attackMs;
         sReleaseMs   = target.releaseMs;
         sKneeDb      = target.kneeDb;
+        sInputGainDb = target.inputGainDb;
         sMakeupDb    = target.makeupDb;
+        sOutputGainDb = target.outputGainDb;
         sMix         = target.mix;
         sStereoLink  = target.stereoLink;
         sSpectral    = target.spectral;
@@ -796,31 +802,38 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
         sAttackMs    = c * sAttackMs    + oneMinusC * target.attackMs;
         sReleaseMs   = c * sReleaseMs   + oneMinusC * target.releaseMs;
         sKneeDb      = c * sKneeDb      + oneMinusC * target.kneeDb;
+        sInputGainDb = c * sInputGainDb + oneMinusC * target.inputGainDb;
         sMakeupDb    = c * sMakeupDb    + oneMinusC * target.makeupDb;
+        sOutputGainDb = c * sOutputGainDb + oneMinusC * target.outputGainDb;
         sMix         = c * sMix         + oneMinusC * target.mix;
         sStereoLink  = c * sStereoLink  + oneMinusC * target.stereoLink;
         sSpectral    = c * sSpectral    + oneMinusC * target.spectral;
         sBypassMix   = c * sBypassMix   + oneMinusC * targetActive;
 
-        const float inL = std::isfinite (left[i]) ? left[i] : 0.0f;
-        const float inR = right != nullptr ? (std::isfinite (right[i]) ? right[i] : 0.0f) : inL;
+        const float rawInL = std::isfinite (left[i]) ? left[i] : 0.0f;
+        const float rawInR = right != nullptr ? (std::isfinite (right[i]) ? right[i] : 0.0f) : rawInL;
+        const float inGainLin = std::fabs (sInputGainDb) < 1.0e-4f ? 1.0f : dbToLin (sInputGainDb);
+        const float inL = rawInL * inGainLin;
+        const float inR = rawInR * inGainLin;
         inPeak = std::max (inPeak, std::max (std::fabs (inL), std::fabs (inR)));
 
         const bool useExt = target.extSidechain && extScLeft != nullptr;
         const float scBaseL = useExt ? (std::isfinite (extScLeft[i]) ? extScLeft[i] : 0.0f) : inL;
         const float scBaseR = useExt ? (extScRight != nullptr ? (std::isfinite (extScRight[i]) ? extScRight[i] : 0.0f) : scBaseL) : inR;
 
-        // Delay dry signal by exact `latencySamples()` so parallel Mix & click-free Bypass stay 100% phase-aligned!
-        float alignedDryL = inL, alignedDryR = inR;
+        // Delay raw input by exact `latencySamples()` so Bypass stays unity and Mix/Delta stay phase-aligned.
+        float alignedRawL = rawInL, alignedRawR = rawInR;
         if (totalDryDelay > 0)
         {
-            dryAlignL[(std::size_t) dryAlignWrite] = inL;
-            dryAlignR[(std::size_t) dryAlignWrite] = inR;
+            dryAlignL[(std::size_t) dryAlignWrite] = rawInL;
+            dryAlignR[(std::size_t) dryAlignWrite] = rawInR;
             const int rPos = (dryAlignWrite - totalDryDelay) & dryAlignMask;
-            alignedDryL = dryAlignL[(std::size_t) rPos];
-            alignedDryR = dryAlignR[(std::size_t) rPos];
+            alignedRawL = dryAlignL[(std::size_t) rPos];
+            alignedRawR = dryAlignR[(std::size_t) rPos];
             dryAlignWrite = (dryAlignWrite + 1) & dryAlignMask;
         }
+        const float alignedDryL = alignedRawL * inGainLin;
+        const float alignedDryR = alignedRawR * inGainLin;
 
         float rawCompL = 0.0f, rawCompR = 0.0f;
         float wetL = 0.0f, wetR = 0.0f;
@@ -912,12 +925,15 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
             lufsTrimDb = trimSmooth * lufsTrimDb;
         }
 
-        const float wetMix = sMix * sBypassMix;
-        float finalL = (1.0f - wetMix) * alignedDryL + wetMix * wetL;
-        float finalR = (1.0f - wetMix) * alignedDryR + wetMix * wetR;
+        const float outGainLin = std::fabs (sOutputGainDb) < 1.0e-4f ? 1.0f : dbToLin (sOutputGainDb);
+        const float procL = ((1.0f - sMix) * alignedDryL + sMix * wetL) * outGainLin;
+        const float procR = ((1.0f - sMix) * alignedDryR + sMix * wetR) * outGainLin;
+        float finalL = (1.0f - sBypassMix) * alignedRawL + sBypassMix * procL;
+        float finalR = (1.0f - sBypassMix) * alignedRawR + sBypassMix * procR;
         if (delta)
         {
-            // What the processor changed (pre-makeup): dry - output.
+            // What the processor changed (pre-makeup / pre-output): dry - output.
+            const float wetMix = sMix * sBypassMix;
             finalL = wetMix * (alignedDryL - wetL);
             finalR = wetMix * (alignedDryR - wetR);
         }
