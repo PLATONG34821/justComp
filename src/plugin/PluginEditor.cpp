@@ -104,8 +104,14 @@ justCompEditor::justCompEditor (justCompProcessor& p)
             proc.getUndoManager().beginNewTransaction ("Sidechain EQ");
             param->beginChangeGesture();
         }
-        param->setValueNotifyingHost (param->convertTo0to1 (param->getNormalisableRange().snapToLegalValue (plain)));
-        if (phase == 2) param->endChangeGesture();
+        else if (phase == 1)
+        {
+            param->setValueNotifyingHost (param->convertTo0to1 (param->getNormalisableRange().snapToLegalValue (plain)));
+        }
+        else if (phase == 2)
+        {
+            param->endChangeGesture();
+        }
     };
     visualizer.onClick = [this] {
         showCurveOnMain = ! showCurveOnMain;
@@ -187,15 +193,17 @@ justCompEditor::~justCompEditor()
 // ------------------------------------------------------------------------------------------- helpers
 void justCompEditor::chooseReference()
 {
+    juce::Component::SafePointer<justCompEditor> safe (this);
     referenceChooser = std::make_unique<juce::FileChooser> ("Choose a reference song", juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
     referenceChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                   [this] (const juce::FileChooser& fc) {
-                                       if (fc.getResult().existsAsFile())
-                                       {
-                                           proc.getUndoManager().beginNewTransaction ("Match reference");
-                                           proc.matchReference (fc.getResult());
-                                           refreshControls();
-                                       }
+                                   [safe] (const juce::FileChooser& fc) {
+                                       if (safe == nullptr || ! fc.getResult().existsAsFile())
+                                           return;
+                                       safe->proc.getUndoManager().beginNewTransaction ("Match reference");
+                                       const auto msg = safe->proc.matchReference (fc.getResult());
+                                       safe->refreshControls();
+                                       if (! msg.startsWith ("Matched "))
+                                           juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Match Reference", msg);
                                    });
 }
 
@@ -300,36 +308,42 @@ void justCompEditor::showPresetMenu()
     menu.addItem (900, "Save Preset...");
     menu.addItem (901, "Show Preset Folder", folder.isDirectory());
 
+    juce::Component::SafePointer<justCompEditor> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetButton),
-                        [this, userFiles, folder] (int result) {
-        if (result >= 1 && result <= proc.getNumPrograms())
+                        [safe, userFiles, folder] (int result) {
+        if (safe == nullptr)
+            return;
+        if (result >= 1 && result <= safe->proc.getNumPrograms())
         {
-            proc.setCurrentProgram (result - 1);
+            safe->proc.selectFactoryPreset (result - 1);
         }
         else if (result >= 1000 && result - 1000 < userFiles.size())
         {
-            if (! proc.loadUserPreset (userFiles[result - 1000]))
+            if (! safe->proc.loadUserPreset (userFiles[result - 1000]))
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "justComp",
                                                         "Could not load that preset file.");
         }
         else if (result == 900)
         {
             folder.createDirectory();
-            presetChooser = std::make_unique<juce::FileChooser> ("Save justComp preset", folder.getChildFile ("My Preset.jcpreset"),
-                                                                 "*.jcpreset");
-            presetChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-                                        [this] (const juce::FileChooser& fc) {
+            safe->presetChooser = std::make_unique<juce::FileChooser> ("Save justComp preset", folder.getChildFile ("My Preset.jcpreset"),
+                                                                       "*.jcpreset");
+            safe->presetChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                                              [safe] (const juce::FileChooser& fc) {
+                if (safe == nullptr)
+                    return;
                 const auto file = fc.getResult();
-                if (file != juce::File() && ! proc.saveUserPreset (file.withFileExtension ("jcpreset")))
+                if (file != juce::File() && ! safe->proc.saveUserPreset (file.withFileExtension ("jcpreset")))
                     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "justComp",
                                                             "Could not save the preset file.");
+                safe->refreshControls();
             });
         }
         else if (result == 901)
         {
             folder.revealToUser();
         }
-        refreshControls();
+        safe->refreshControls();
     });
 }
 
@@ -510,15 +524,6 @@ void justCompEditor::timerCallback()
     knob ("sc_hpf")->setEffectiveValue (eff.scHpfHz, rideOn);
     knob ("ratio")->setEffectiveValue (eff.ratio, rideOn);
 
-    const auto newer = updates->newerVersion();
-    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && ! justcomp::UpdateCheck::wasDismissed (newer);
-    if (showUpdate != updateButton.isVisible())
-    {
-        updateButton.setButtonText ("justComp " + newer + " is out");
-        updateButton.setVisible (showUpdate);
-        resized();
-    }
-
     const auto w = proc.currentWarning (lastTel);
     if (w.text != warning.text)
     {
@@ -527,6 +532,15 @@ void justCompEditor::timerCallback()
         warningButton.setVisible (w.text.isNotEmpty());
         resized();
         repaint (readoutArea);
+    }
+
+    const auto newer = updates->newerVersion();
+    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && ! justcomp::UpdateCheck::wasDismissed (newer);
+    if (showUpdate != updateButton.isVisible())
+    {
+        updateButton.setButtonText ("justComp " + newer + " is out");
+        updateButton.setVisible (showUpdate);
+        resized();
     }
     knob ("makeup")->setEffectiveValue (eff.makeupDb + lastTel.autoLufsTrimDb, (rideOn || autoMakeupActive) && ! lastTel.baseParams.bypass);
 

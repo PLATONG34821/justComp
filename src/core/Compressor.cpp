@@ -445,7 +445,7 @@ float Compressor::saturateStyle (float x, int ch, CompStyle style, float grDb, b
             y = m + k2 * (cm * cm);
         }
         e.satPrevX = x;
-        const float out = y - e.dcBlockX + 0.9993f * e.dcBlockY;
+        const float out = y - e.dcBlockX + dcBlockAlpha * e.dcBlockY;
         e.dcBlockX = y;
         e.dcBlockY = out;
         return out;
@@ -573,6 +573,14 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
         specAlpha2 = tptG (950.0);
         specAlpha3 = tptG (4200.0);
         specEnvAlpha = std::exp (-1.0f / std::max (1.0f, (float) (0.008 * rate)));
+        const double safeRate = std::max (8000.0, rate);
+        dcBlockAlpha   = (float) std::exp (-2.0 * std::numbers::pi * 5.0 / safeRate);
+        const float optoScale = (float) (48000.0 / safeRate);
+        optoChargeUp   =  0.0004f  * optoScale;
+        optoChargeDown = -0.00015f * optoScale;
+        autoChargeUp   = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.065 * safeRate)));
+        autoChargeFast = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.015 * safeRate)));
+        autoChargeIdle = (float) std::exp (-1.0 / std::max (1.0, 0.350 * safeRate));
     }
 
     // 1. Delay main audio by lookahead samples (at current `rate`) while detector sees undelayed sidechain.
@@ -662,10 +670,6 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
         ? 1.0f / std::max (0.08f, 1.0f - 0.85f * (1.0f - 1.0f / std::max (1.001f, sRatio)))
         : 1.0f;
 
-    const float chargeUp   = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.065 * rate)));
-    const float chargeFast = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.015 * rate)));
-    const float chargeIdle = (float) std::exp (-1.0 / std::max (1.0, 0.350 * rate));
-
     float grCh[2] { 0.0f, 0.0f };
     for (int ch = 0; ch < 2; ++ch)
     {
@@ -713,13 +717,13 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
             {
                 const float crestRatio = (e.peakHold + 1.0e-5f) / (rmsCh[ch] + 1.0e-5f);
                 if (crestRatio > 2.3f)
-                    e.autoRelCharge += chargeFast * (0.06f - e.autoRelCharge);
+                    e.autoRelCharge += autoChargeFast * (0.06f - e.autoRelCharge);
                 else
-                    e.autoRelCharge += chargeUp * (0.82f - e.autoRelCharge);
+                    e.autoRelCharge += autoChargeUp * (0.82f - e.autoRelCharge);
             }
             else
             {
-                e.autoRelCharge *= chargeIdle;
+                e.autoRelCharge *= autoChargeIdle;
             }
             e.autoRelCharge = clampf (e.autoRelCharge, 0.0f, 0.85f);
             grCh[ch] = (1.0f - e.autoRelCharge) * e.fastGrDb + e.autoRelCharge * e.slowGrDb;
@@ -727,7 +731,7 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
         else if (style == CompStyle::Opto)
         {
             // Optical T4B memory cell: longer compression builds slow-release proportion up to 45%.
-            const float charge = std::fabs (rawGr) > 1.0f ? 0.0004f : -0.00015f;
+            const float charge = std::fabs (rawGr) > 1.0f ? optoChargeUp : optoChargeDown;
             e.optoMemory = clampf (e.optoMemory + charge, 0.15f, 0.46f);
             grCh[ch] = (1.0f - e.optoMemory) * e.fastGrDb + e.optoMemory * e.slowGrDb;
         }
@@ -798,13 +802,13 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
         sSpectral    = c * sSpectral    + oneMinusC * target.spectral;
         sBypassMix   = c * sBypassMix   + oneMinusC * targetActive;
 
-        const float inL = left[i];
-        const float inR = right != nullptr ? right[i] : inL;
+        const float inL = std::isfinite (left[i]) ? left[i] : 0.0f;
+        const float inR = right != nullptr ? (std::isfinite (right[i]) ? right[i] : 0.0f) : inL;
         inPeak = std::max (inPeak, std::max (std::fabs (inL), std::fabs (inR)));
 
         const bool useExt = target.extSidechain && extScLeft != nullptr;
-        const float scBaseL = useExt ? extScLeft[i] : inL;
-        const float scBaseR = useExt ? (extScRight != nullptr ? extScRight[i] : extScLeft[i]) : inR;
+        const float scBaseL = useExt ? (std::isfinite (extScLeft[i]) ? extScLeft[i] : 0.0f) : inL;
+        const float scBaseR = useExt ? (extScRight != nullptr ? (std::isfinite (extScRight[i]) ? extScRight[i] : 0.0f) : scBaseL) : inR;
 
         // Delay dry signal by exact `latencySamples()` so parallel Mix & click-free Bypass stay 100% phase-aligned!
         float alignedDryL = inL, alignedDryR = inR;

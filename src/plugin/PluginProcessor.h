@@ -117,6 +117,7 @@ public:
     int getNumPrograms() override;
     int getCurrentProgram() override { return currentProgram; }
     void setCurrentProgram (int index) override;
+    void selectFactoryPreset (int index);
     const juce::String getProgramName (int index) override;
     void changeProgramName (int, const juce::String&) override {}
 
@@ -138,6 +139,7 @@ private:
     void applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp = true, bool resetNeutral = false);
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
+    void restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio);
     int currentProgram = 0;
     int activeAbSlot = 0;
     std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots {};
@@ -197,6 +199,7 @@ private:
     // Real-time DSP (audio thread only)
     justcomp::Compressor compressor;
     std::atomic<int> reportedLatency { 0 };
+    std::atomic<bool> snapDspRequested { false };
     std::atomic<bool> scBusAvailable { false };
 
     // Lock-free SPSC audio FIFO -> analyzer thread

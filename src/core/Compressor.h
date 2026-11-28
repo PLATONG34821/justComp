@@ -256,6 +256,8 @@ private:
     float autoFastRelCoeff = 0.995f, autoSlowRelCoeff = 0.9998f;
     float detReleaseAlpha = 0.99f, rmsAlpha = 0.99f, longRmsAlpha = 0.999f;
     float specAlpha1 = 0.02f, specAlpha2 = 0.1f, specAlpha3 = 0.35f, specEnvAlpha = 0.99f;
+    float dcBlockAlpha = 0.9993f, optoChargeUp = 0.0004f, optoChargeDown = -0.00015f;
+    float autoChargeUp = 0.00032f, autoChargeFast = 0.00139f, autoChargeIdle = 0.99994f;
     float cachedRmsLengthMs = -1.0f;
 
     // Sidechain EQ: cascaded biquad sections (HPF, LPF, 2 bells, high shelf)

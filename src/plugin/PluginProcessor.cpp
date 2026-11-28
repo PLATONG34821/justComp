@@ -259,7 +259,6 @@ justCompProcessor::justCompProcessor()
     pOsPhase      = apvts.getRawParameterValue ("os_phase");
 
     apvts.addParameterListener ("intensity", this);
-    apvts.addParameterListener ("auto_makeup", this);
     apvts.addParameterListener ("auto_ride", this);
     apvts.addParameterListener ("lookahead", this);
     apvts.addParameterListener ("oversampling", this);
@@ -304,7 +303,6 @@ void justCompProcessor::prepareToPlay (double sampleRate, int)
 {
     currentSampleRate.store (sampleRate, std::memory_order_relaxed);
     analyzerNeedsPrepare.store (true, std::memory_order_release);
-    audioFifo.reset();
     compressor.prepare (sampleRate);
     compressor.setParams (readBaseParams(), true);
 
@@ -405,8 +403,6 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             std::copy_n (srcR + n1, n2, fifoR.data() + s2);
         }
         audioFifo.finishedWrite (n1 + n2);
-        if (n1 + n2 > 0)
-            notify();
 
         int w = scRingWrite.load (std::memory_order_relaxed);
         for (int i = 0; i < n; ++i)
@@ -432,13 +428,8 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         effective = justcomp::AiEngine::combineWithRide (base, ride);
     }
 
-    compressor.setParams (effective, false);
-    const int curLat = compressor.latencySamples();
-    if (curLat != reportedLatency.load (std::memory_order_relaxed))
-    {
-        reportedLatency.store (curLat, std::memory_order_relaxed);
-        setLatencySamples (curLat);
-    }
+    const bool snap = snapDspRequested.exchange (false, std::memory_order_acq_rel);
+    compressor.setParams (effective, snap);
 
     auto m = compressor.process (left, right, (std::size_t) n, extScL, extScR);
     meterGrBoost.store (m.gainReductionDb < 0.0f, std::memory_order_relaxed);
@@ -532,13 +523,9 @@ void justCompProcessor::toggleAbSlot()
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     {
         const juce::ScopedLock sl (stateLock);
-        hasLearned.store ((bool) tree.getProperty ("hasLearned", false), std::memory_order_release);
-        lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
-        lastExplanation = tree.getProperty ("learnedExplanation", juce::String()).toString();
-        learnAudioL.clear(); // the audio itself isn't saved; Learn again to test or match
-        learnAudioR.clear();
-        if (tree.hasProperty ("presetName"))
-            currentPresetName = tree.getProperty ("presetName").toString();
+        const bool sameLearned = (bool) tree.getProperty ("hasLearned", false) == hasLearned.load (std::memory_order_relaxed)
+                              && tree.getProperty ("learnedExplanation", juce::String()).toString() == lastExplanation;
+        restoreLearnedFromTree (tree, sameLearned);
     }
     for (auto* param : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
@@ -688,6 +675,14 @@ void justCompProcessor::run()
     {
         if (analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel))
         {
+            // Drain stale samples on the reader thread instead of resetting the FIFO from prepareToPlay.
+            const int stale = audioFifo.getNumReady();
+            if (stale > 0)
+            {
+                int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+                audioFifo.prepareToRead (stale, s1, n1, s2, n2);
+                audioFifo.finishedRead (n1 + n2);
+            }
             analyzer.prepare (currentSampleRate.load (std::memory_order_relaxed));
             aiEngine.resetAutoRide();
         }
@@ -697,13 +692,21 @@ void justCompProcessor::run()
             analyzer.resetLearn();
             learnAudioPendingL.clear();
             learnAudioPendingR.clear();
-            learnAudioRate = currentSampleRate.load (std::memory_order_relaxed);
-            learnAudioPendingL.reserve ((std::size_t) (15.5 * learnAudioRate));
-            learnAudioPendingR.reserve ((std::size_t) (15.5 * learnAudioRate));
+            const double sr = currentSampleRate.load (std::memory_order_relaxed);
+            {
+                const juce::ScopedLock sl (stateLock);
+                learnAudioRate = sr;
+            }
+            learnAudioPendingL.reserve ((std::size_t) (15.5 * sr));
+            learnAudioPendingR.reserve ((std::size_t) (15.5 * sr));
         }
 
+        const bool finishNow = learningState.load (std::memory_order_acquire)
+                            && learnFinishRequested.load (std::memory_order_acquire)
+                            && analyzer.activeLearnFrames() >= kLearnFramesMin;
+
         int ready = audioFifo.getNumReady();
-        if (ready <= 0)
+        if (ready <= 0 && ! finishNow)
         {
             wait (25);
             continue;
@@ -731,7 +734,7 @@ void justCompProcessor::run()
 
             // Keep the audible part of what Learn hears so its settings can be tested on it afterwards.
             if (learningState.load (std::memory_order_relaxed)
-                && learnAudioPendingL.size() < (std::size_t) (15.0 * learnAudioRate))
+                && learnAudioPendingL.size() < (std::size_t) (15.0 * currentSampleRate.load (std::memory_order_relaxed)))
             {
                 float peak = 0.0f;
                 for (int i = 0; i < n1 + n2; ++i) peak = std::max ({ peak, std::fabs (tempL[(std::size_t) i]), std::fabs (tempR[(std::size_t) i]) });
@@ -743,7 +746,7 @@ void justCompProcessor::run()
             }
         }
 
-        if (completedFrames <= 0)
+        if (completedFrames <= 0 && ! finishNow)
             continue;
 
         meterInLufs.store (analyzer.recentLufs (60), std::memory_order_relaxed);
@@ -956,6 +959,19 @@ juce::String justCompProcessor::explanation() const
 
 juce::String justCompProcessor::matchReference (const juce::File& file)
 {
+    justcomp::AiPrediction pred;
+    std::vector<float> l, r;
+    double learnedSr = 48000.0;
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (! hasLearned.load() || learnAudioL.empty() || learnedPrediction.smartDucking)
+            return "Press Learn on your track first, then match.";
+        pred = learnedPrediction;
+        l = learnAudioL;
+        r = learnAudioR;
+        learnedSr = learnAudioRate;
+    }
+
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
@@ -975,20 +991,10 @@ juce::String justCompProcessor::matchReference (const juce::File& file)
     if (! ref.valid)
         return "The reference is silent.";
 
-    justcomp::AiPrediction pred;
-    std::vector<float> l, r;
-    {
-        const juce::ScopedLock sl (stateLock);
-        if (! hasLearned.load() || learnAudioL.empty() || learnedPrediction.smartDucking)
-            return "Press Learn on your track first, then match.";
-        pred = learnedPrediction;
-        l = learnAudioL;
-        r = learnAudioR;
-    }
     const float intensity = pIntensity->load() * 0.01f;
     const bool autoMakeup = pAutoMakeup->load() > 0.5f;
     const float reached = justcomp::AiEngine::matchReference (pred, ref, intensity, autoMakeup, l.data(), r.data(),
-                                                              l.size(), learnAudioRate);
+                                                              l.size(), learnedSr);
     pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup);
     const juce::ScopedLock sl (stateLock);
     learnedPrediction = pred;
@@ -1115,6 +1121,61 @@ void justCompProcessor::setStateInformation (const void* data, int sizeInBytes)
         applyStateXml (*xml, true);
 }
 
+void justCompProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio)
+{
+    const bool learned = (bool) tree.getProperty ("hasLearned", false);
+    lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
+    lastExplanation = tree.getProperty ("learnedExplanation", juce::String()).toString();
+    if (! keepLearnAudio)
+    {
+        learnAudioL.clear(); // the audio itself isn't saved; Learn again to test or match
+        learnAudioR.clear();
+    }
+    if (tree.hasProperty ("presetName"))
+        currentPresetName = tree.getProperty ("presetName").toString();
+    if (learned)
+    {
+        learnedPrediction.baseTargetGrDb          = juce::jlimit (0.5f, 16.0f, (float) tree.getProperty ("ai_targetGr", 5.0));
+        learnedPrediction.referenceLevelDb        = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_refDb", -16.0));
+        learnedPrediction.peakCeilingDb           = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_peakDb", -6.0));
+        learnedPrediction.params.ratio            = juce::jlimit (1.0f, 20.0f, (float) tree.getProperty ("ai_ratio", 4.0));
+        learnedPrediction.params.attackMs         = juce::jlimit (0.1f, 100.0f, (float) tree.getProperty ("ai_attack", 10.0));
+        learnedPrediction.params.releaseMs        = juce::jlimit (10.0f, 1000.0f, (float) tree.getProperty ("ai_release", 120.0));
+        learnedPrediction.params.kneeDb           = juce::jlimit (0.0f, 18.0f, (float) tree.getProperty ("ai_knee", 6.0));
+        learnedPrediction.params.scHpfHz          = juce::jlimit (20.0f, 400.0f, (float) tree.getProperty ("ai_scHpf", 60.0));
+        learnedPrediction.params.lookaheadMs      = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_lookahead", 0.0));
+        learnedPrediction.params.stereoLink       = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_link", 1.0));
+        learnedPrediction.params.holdMs           = juce::jlimit (0.0f, 500.0f, (float) tree.getProperty ("ai_hold", 0.0));
+        learnedPrediction.params.rangeDb          = juce::jlimit (0.0f, 48.0f, (float) tree.getProperty ("ai_range", 48.0));
+        learnedPrediction.params.rmsMix           = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_rmsMix", 0.0));
+        learnedPrediction.params.rmsLengthMs      = juce::jlimit (1.0f, 300.0f, (float) tree.getProperty ("ai_rmsLen", 30.0));
+        learnedPrediction.params.scLpfHz          = juce::jlimit (1000.0f, 20000.0f, (float) tree.getProperty ("ai_scLpf", 20000.0));
+        learnedPrediction.params.scHpfSlope       = juce::jlimit (0, 2, (int) tree.getProperty ("ai_scHpfSlope", 0));
+        learnedPrediction.params.scShelfHz        = juce::jlimit (1000.0f, 16000.0f, (float) tree.getProperty ("ai_scShelfHz", 8000.0));
+        learnedPrediction.params.scShelfDb        = juce::jlimit (-18.0f, 18.0f, (float) tree.getProperty ("ai_scShelfDb", 0.0));
+        learnedPrediction.params.style            = (justcomp::CompStyle) juce::jlimit (0, 3, (int) tree.getProperty ("ai_style", 1));
+        learnedPrediction.params.autoRelease      = (bool) tree.getProperty ("ai_autoRel", false);
+        learnedPrediction.params.feedback         = (bool) tree.getProperty ("ai_feedback", false);
+        learnedPrediction.params.spectral         = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_spectral", 0.0));
+        learnedPrediction.params.softClip         = (bool) tree.getProperty ("ai_softClip", false);
+        learnedPrediction.params.oversamplingOrder = juce::jlimit (0, 4, (int) tree.getProperty ("ai_os", 0));
+        learnedPrediction.smartDucking            = (bool) tree.getProperty ("ai_ducking", false);
+        learnedPrediction.detectedProfile         = (justcomp::SourceProfile) juce::jlimit (0, justcomp::kNumProfiles, (int) tree.getProperty ("ai_profile", 1));
+        learnedPrediction.confidence              = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
+        learnedPrediction.learnedFeatures.valid            = (bool) tree.getProperty ("ai_featValid", false);
+        learnedPrediction.learnedFeatures.rmsP90Db         = juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p90Db", learnedPrediction.referenceLevelDb));
+        learnedPrediction.learnedFeatures.rmsP50Db         = juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p50Db", learnedPrediction.referenceLevelDb - 4.0f));
+        learnedPrediction.learnedFeatures.attackSharpness  = juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_sharp", 7.0));
+        learnedPrediction.learnedFeatures.transientDensity = juce::jlimit (0.0f, 30.0f, (float) tree.getProperty ("ai_trans", 4.0));
+        learnedPrediction.learnedFeatures.decayRate        = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_decay", 2.0));
+        learnedPrediction.learnedFeatures.subEnergyRatio   = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_sub", 0.35));
+        learnedPrediction.learnedFeatures.crestDb          = juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_crest", 10.0));
+        learnedPrediction.thresholdTrimDb                  = juce::jlimit (-12.0f, 12.0f, (float) tree.getProperty ("ai_trim", 0.0));
+        learnedPrediction.measuredGrDb                     = (float) tree.getProperty ("ai_measuredGr", -1.0);
+    }
+    hasLearned.store (learned, std::memory_order_release);
+}
+
 void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp)
 {
     if (! xml.hasTagName (apvts.state.getType()))
@@ -1124,54 +1185,7 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     {
         const juce::ScopedLock sl (stateLock);
-        const bool learned = (bool) tree.getProperty ("hasLearned", false);
-        lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
-        lastExplanation = tree.getProperty ("learnedExplanation", juce::String()).toString();
-        learnAudioL.clear(); // the audio itself isn't saved; Learn again to test or match
-        learnAudioR.clear();
-        if (tree.hasProperty ("presetName"))
-            currentPresetName = tree.getProperty ("presetName").toString();
-        if (learned)
-        {
-            learnedPrediction.baseTargetGrDb          = juce::jlimit (0.5f, 16.0f, (float) tree.getProperty ("ai_targetGr", 5.0));
-            learnedPrediction.referenceLevelDb        = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_refDb", -16.0));
-            learnedPrediction.peakCeilingDb           = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_peakDb", -6.0));
-            learnedPrediction.params.ratio            = juce::jlimit (1.0f, 20.0f, (float) tree.getProperty ("ai_ratio", 4.0));
-            learnedPrediction.params.attackMs         = juce::jlimit (0.1f, 100.0f, (float) tree.getProperty ("ai_attack", 10.0));
-            learnedPrediction.params.releaseMs        = juce::jlimit (10.0f, 1000.0f, (float) tree.getProperty ("ai_release", 120.0));
-            learnedPrediction.params.kneeDb           = juce::jlimit (0.0f, 18.0f, (float) tree.getProperty ("ai_knee", 6.0));
-            learnedPrediction.params.scHpfHz          = juce::jlimit (20.0f, 400.0f, (float) tree.getProperty ("ai_scHpf", 60.0));
-            learnedPrediction.params.lookaheadMs      = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_lookahead", 0.0));
-            learnedPrediction.params.stereoLink       = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_link", 1.0));
-            learnedPrediction.params.holdMs           = juce::jlimit (0.0f, 500.0f, (float) tree.getProperty ("ai_hold", 0.0));
-            learnedPrediction.params.rangeDb          = juce::jlimit (0.0f, 48.0f, (float) tree.getProperty ("ai_range", 48.0));
-            learnedPrediction.params.rmsMix           = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_rmsMix", 0.0));
-            learnedPrediction.params.rmsLengthMs      = juce::jlimit (1.0f, 300.0f, (float) tree.getProperty ("ai_rmsLen", 30.0));
-            learnedPrediction.params.scLpfHz          = juce::jlimit (1000.0f, 20000.0f, (float) tree.getProperty ("ai_scLpf", 20000.0));
-            learnedPrediction.params.scHpfSlope       = juce::jlimit (0, 2, (int) tree.getProperty ("ai_scHpfSlope", 0));
-            learnedPrediction.params.scShelfHz        = juce::jlimit (1000.0f, 16000.0f, (float) tree.getProperty ("ai_scShelfHz", 8000.0));
-            learnedPrediction.params.scShelfDb        = juce::jlimit (-18.0f, 18.0f, (float) tree.getProperty ("ai_scShelfDb", 0.0));
-            learnedPrediction.params.style            = (justcomp::CompStyle) juce::jlimit (0, 3, (int) tree.getProperty ("ai_style", 1));
-            learnedPrediction.params.autoRelease      = (bool) tree.getProperty ("ai_autoRel", false);
-            learnedPrediction.params.feedback         = (bool) tree.getProperty ("ai_feedback", false);
-            learnedPrediction.params.spectral         = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_spectral", 0.0));
-            learnedPrediction.params.softClip         = (bool) tree.getProperty ("ai_softClip", false);
-            learnedPrediction.params.oversamplingOrder = juce::jlimit (0, 4, (int) tree.getProperty ("ai_os", 0));
-            learnedPrediction.smartDucking            = (bool) tree.getProperty ("ai_ducking", false);
-            learnedPrediction.detectedProfile         = (justcomp::SourceProfile) juce::jlimit (0, justcomp::kNumProfiles, (int) tree.getProperty ("ai_profile", 1));
-            learnedPrediction.confidence              = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
-            learnedPrediction.learnedFeatures.valid            = (bool) tree.getProperty ("ai_featValid", false);
-            learnedPrediction.learnedFeatures.rmsP90Db         = juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p90Db", learnedPrediction.referenceLevelDb));
-            learnedPrediction.learnedFeatures.rmsP50Db         = juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p50Db", learnedPrediction.referenceLevelDb - 4.0f));
-            learnedPrediction.learnedFeatures.attackSharpness  = juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_sharp", 7.0));
-            learnedPrediction.learnedFeatures.transientDensity = juce::jlimit (0.0f, 30.0f, (float) tree.getProperty ("ai_trans", 4.0));
-            learnedPrediction.learnedFeatures.decayRate        = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_decay", 2.0));
-            learnedPrediction.learnedFeatures.subEnergyRatio   = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_sub", 0.35));
-            learnedPrediction.learnedFeatures.crestDb          = juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_crest", 10.0));
-            learnedPrediction.thresholdTrimDb                  = juce::jlimit (-12.0f, 12.0f, (float) tree.getProperty ("ai_trim", 0.0));
-            learnedPrediction.measuredGrDb                     = (float) tree.getProperty ("ai_measuredGr", -1.0);
-        }
-        hasLearned.store (learned, std::memory_order_release);
+        restoreLearnedFromTree (tree, false);
     }
     apvts.replaceState (tree);
     // replaceState skips params whose snapped value already matches (e.g. a bool sitting at a raw 0.74),
@@ -1182,9 +1196,9 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
                 if (const float norm = rp->convertTo0to1 ((float) child.getProperty ("value")); std::abs (rp->getValue() - norm) > 1.0e-6f)
                     rp->setValueNotifyingHost (norm);
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
-    if (snapDsp) // host restore; a live preset load lets processBlock glide to the new values instead
+    if (snapDsp) // host restore; signal audio thread to snap DSP without racing processBlock
     {
-        compressor.setParams (readBaseParams(), true);
+        snapDspRequested.store (true, std::memory_order_release);
         undoManager.clearUndoHistory();
     }
     const int lat = (int) std::round (pLookahead->load() * 0.001 * currentSampleRate.load())
@@ -1265,6 +1279,14 @@ void justCompProcessor::setCurrentProgram (int index)
     // Hosts often re-select the current program after restoring state; don't clobber the restored values.
     if (! juce::isPositiveAndBelow (index, (int) presets.size()) || index == currentProgram)
         return;
+    selectFactoryPreset (index);
+}
+
+void justCompProcessor::selectFactoryPreset (int index)
+{
+    const auto& presets = factoryPresets();
+    if (! juce::isPositiveAndBelow (index, (int) presets.size()))
+        return;
     currentProgram = index;
 
     auto setPlain = [this] (const char* id, std::optional<float> plain) {
@@ -1275,8 +1297,9 @@ void justCompProcessor::setCurrentProgram (int index)
             param->endChangeGesture();
         }
     };
-    // Don't let the auto_makeup/intensity listeners re-apply the learned AI settings over the preset.
+    // Don't let the intensity listener re-apply stale Smart Learn settings over the preset.
     undoManager.beginNewTransaction ("Load Preset");
+    hasLearned.store (false, std::memory_order_release);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     for (const char* id : kPresetParamIds)
         setPlain (id, std::nullopt);
@@ -1302,7 +1325,15 @@ bool justCompProcessor::saveUserPreset (const juce::File& file)
 {
     if (! file.getParentDirectory().createDirectory())
         return false;
-    return createStateXml()->writeTo (file);
+    if (! createStateXml()->writeTo (file))
+        return false;
+    currentProgram = -1;
+    {
+        const juce::ScopedLock sl (stateLock);
+        currentPresetName = file.getFileNameWithoutExtension();
+    }
+    sendChangeMessage();
+    return true;
 }
 
 bool justCompProcessor::loadUserPreset (const juce::File& file)
@@ -1311,6 +1342,7 @@ bool justCompProcessor::loadUserPreset (const juce::File& file)
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
         return false;
     applyStateXml (*xml, false);
+    currentProgram = -1;
     {
         const juce::ScopedLock sl (stateLock);
         currentPresetName = file.getFileNameWithoutExtension();

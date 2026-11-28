@@ -171,11 +171,32 @@ juce::URL UpdateCheck::releasePage()
     return juce::URL ("https://github.com/" + juce::String (repo) + "/releases/latest");
 }
 
-void UpdateCheck::dismiss (const juce::String& version) { dismissedFile().replaceWithText (version); }
+namespace
+{
+juce::CriticalSection dismissedLock;
+bool dismissedLoaded = false;
+juce::String dismissedCached;
+} // namespace
+
+void UpdateCheck::dismiss (const juce::String& version)
+{
+    {
+        const juce::ScopedLock sl (dismissedLock);
+        dismissedCached = version;
+        dismissedLoaded = true;
+    }
+    dismissedFile().replaceWithText (version);
+}
 
 bool UpdateCheck::wasDismissed (const juce::String& version)
 {
-    return dismissedFile().loadFileAsString().trim() == version;
+    const juce::ScopedLock sl (dismissedLock);
+    if (! dismissedLoaded)
+    {
+        dismissedCached = dismissedFile().loadFileAsString().trim();
+        dismissedLoaded = true;
+    }
+    return dismissedCached == version;
 }
 
 bool UpdateCheck::isNewer (const juce::String& latest, const juce::String& current)

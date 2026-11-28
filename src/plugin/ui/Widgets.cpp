@@ -465,6 +465,14 @@ void DynamicsVisualizer::mouseDoubleClick (const juce::MouseEvent& e)
     // Double-click a node to switch that band off.
     if (mode != Mode::Spectrum || ! onNodeEdit)
         return;
+    if (dragNode >= 0)
+    {
+        const auto d = nodes()[(size_t) dragNode];
+        onNodeEdit (d.freqId, d.hz, 2);
+        if (d.gainId != nullptr)
+            onNodeEdit (d.gainId, d.db, 2);
+        dragNode = -1;
+    }
     const int i = nodeAt (e.position);
     if (i < 0)
         return;
