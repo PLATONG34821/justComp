@@ -114,8 +114,54 @@ private:
     int upPos = 0, downPos = 0;
 };
 
-/** Stereo 1x / 2x / 4x / 8x / 16x linear-phase oversampler (cascaded halfband stages) with exact integer
-    sample latency for DAW PDC. A 1-sample delay after each inner decimator keeps the total delay integral. */
+/** Minimum-phase 8th-order polyphase allpass IIR halfband 2x stage (4 1st-order allpass cells per branch).
+    Zero integer base-rate latency, zero pre-ringing on sharp drum transients, and ~85 dB stopband rejection. */
+class MinPhaseHalfbandStage2x
+{
+public:
+    static constexpr int kCells = 4;
+
+    void reset()
+    {
+        upS0.fill (0.0f); upS1.fill (0.0f);
+        dnS0.fill (0.0f); dnS1.fill (0.0f);
+    }
+
+    void upsample (float x, float& out0, float& out1)
+    {
+        out0 = runBranch (x, a0, upS0);
+        out1 = runBranch (x, a1, upS1);
+    }
+
+    float downsample (float in0, float in1)
+    {
+        return 0.5f * (runBranch (in0, a1, dnS1) + runBranch (in1, a0, dnS0));
+    }
+
+private:
+    static constexpr std::array<float, kCells> a0 {
+        0.03668150f, 0.27463176f, 0.56109870f, 0.76974183f
+    };
+    static constexpr std::array<float, kCells> a1 {
+        0.13654762f, 0.42313862f, 0.67754005f, 0.88955181f
+    };
+
+    static float runBranch (float x, const std::array<float, kCells>& a, std::array<float, kCells>& s)
+    {
+        for (int i = 0; i < kCells; ++i)
+        {
+            const float y = a[(std::size_t) i] * x + s[(std::size_t) i];
+            s[(std::size_t) i] = x - a[(std::size_t) i] * y;
+            x = y;
+        }
+        return x;
+    }
+
+    std::array<float, kCells> upS0 {}, upS1 {}, dnS0 {}, dnS1 {};
+};
+
+/** Stereo 1x / 2x / 4x / 8x / 16x oversampler supporting both Linear-Phase FIR (exact integer PDC latency,
+    zero phase shift for parallel Dry/Wet) and Minimum-Phase polyphase IIR (0-sample latency, zero pre-ringing). */
 class StereoOversampler
 {
 public:
@@ -128,20 +174,22 @@ public:
             for (int s = 0; s < kMaxOrder; ++s)
             {
                 stages[s][ch].reset();
+                minStages[s][ch].reset();
                 align[s][ch] = 0.0f;
             }
     }
 
-    /** Exact base-rate integer latency for order 0 (1x) .. 4 (16x). Each stage adds 15 samples at its input
-        rate (+1 alignment sample for inner stages): 15 | 15 + 16/2 = 23 | 23 + 16/4 = 27 | 27 + 16/8 = 29. */
-    static int latencySamples (int order)
+    /** Exact base-rate integer latency for order 0 (1x) .. 4 (16x); Minimum-Phase mode has 0-sample latency. */
+    static int latencySamples (int order, bool minPhase = false)
     {
+        if (minPhase || order <= 0)
+            return 0;
         static constexpr int lat[kMaxOrder + 1] { 0, 15, 23, 27, 29 };
-        return lat[order < 0 ? 0 : (order > kMaxOrder ? kMaxOrder : order)];
+        return lat[order > kMaxOrder ? kMaxOrder : order];
     }
 
     /** 1 base-rate sample -> (1 << order) high-rate samples in `out`. */
-    void upsample (int ch, int order, float in, float* out)
+    void upsample (int ch, int order, float in, float* out, bool minPhase = false)
     {
         float a[kMaxFactor], b[kMaxFactor];
         a[0] = in;
@@ -150,7 +198,12 @@ public:
         for (int s = 0, n = 1; s < order; ++s, n <<= 1)
         {
             for (int i = 0; i < n; ++i)
-                stages[s][ch].upsample (cur[i], next[2 * i], next[2 * i + 1]);
+            {
+                if (minPhase)
+                    minStages[s][ch].upsample (cur[i], next[2 * i], next[2 * i + 1]);
+                else
+                    stages[s][ch].upsample (cur[i], next[2 * i], next[2 * i + 1]);
+            }
             std::swap (cur, next);
         }
         for (int i = 0; i < (1 << order); ++i)
@@ -158,7 +211,7 @@ public:
     }
 
     /** (1 << order) high-rate samples -> 1 base-rate sample. */
-    float downsample (int ch, int order, const float* in)
+    float downsample (int ch, int order, const float* in, bool minPhase = false)
     {
         float a[kMaxFactor], b[kMaxFactor];
         for (int i = 0; i < (1 << order); ++i)
@@ -169,8 +222,11 @@ public:
         {
             const int n = 1 << s; // output samples at this stage's input rate
             for (int i = 0; i < n; ++i)
-                next[i] = stages[s][ch].downsample (cur[2 * i], cur[2 * i + 1]);
-            if (s > 0)
+            {
+                next[i] = minPhase ? minStages[s][ch].downsample (cur[2 * i], cur[2 * i + 1])
+                                   : stages[s][ch].downsample (cur[2 * i], cur[2 * i + 1]);
+            }
+            if (! minPhase && s > 0)
             {
                 const float last = next[n - 1];
                 for (int i = n - 1; i > 0; --i)
@@ -185,6 +241,7 @@ public:
 
 private:
     HalfbandStage2x stages[kMaxOrder][2];
+    MinPhaseHalfbandStage2x minStages[kMaxOrder][2];
     float align[kMaxOrder][2] {};
 };
 } // namespace justcomp

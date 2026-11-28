@@ -47,7 +47,8 @@ namespace icons
     const juce::Path& close();   // Cancel
     const juce::Path& plus();    // Intensity +
     const juce::Path& minus();   // Intensity -
-    const juce::Path& reset();   // Reset defaults
+    const juce::Path& reset();   // Undo / Reset defaults
+    const juce::Path& redo();    // Redo
 } // namespace icons
 
 void drawIcon (juce::Graphics&, const juce::Path& icon, juce::Rectangle<float> area, juce::Colour);

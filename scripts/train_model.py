@@ -2,13 +2,14 @@
 """
 Train justComp's embedded neural models and export `src/core/ModelWeights.h`.
 
-  python3 scripts/train_model.py --data data/features.csv   # real stems (see tools/features.cpp)
+  python3 scripts/train_model.py --data data/features.csv data/slakh_features.csv   # real stems (tools/features.cpp)
   python3 scripts/train_model.py                            # synthetic fallback
 
 Standard library only. The classifier learns from real labelled stems when --data is given; the settings
 predictor learns the hand-written rules in rule_targets(), applied to real measured features.
-  1. Source Classifier MLP:  14 features -> 24 (SiLU) -> 4 Softmax {Vocal, Drums, Bass, Bus}
-  2. Parameter Predictor MLP: (14 features + 4 class probs) -> 40 (SiLU) -> 40 (SiLU) -> 14 Sigmoid
+  1. Source Classifier MLP:  26 features -> 64 (SiLU) -> 9 Softmax
+     {Vocal, Drums, Bass, Bus, Guitar, Keys, Synth, Strings, Horns}
+  2. Parameter Predictor MLP: (14 base features + 9 class probs) -> 40 (SiLU) -> 40 (SiLU) -> 14 Sigmoid
      Outputs: [targetGrDb, ratio, logAttackMs, logReleaseMs, kneeDb, scHpfHz, lookaheadMs, stereoLink,
                holdMs, rmsMix, logRmsLengthMs, rangeDb, logScLpfHz, scShelfDb]
 """
@@ -18,10 +19,11 @@ import math
 import pathlib
 import random
 
-FEAT_DIM = 14
-NUM_CLASSES = 4  # 0: Vocal, 1: Drums, 2: Bass, 3: Bus
-CLS_H = 24
-REG_IN = FEAT_DIM + NUM_CLASSES
+FEAT_DIM = 26   # SignalFeatures::toVector(): 14 base + 8 octave-band shape + flux, zcr mean/spread, modulation
+BASE_DIM = 14   # the settings predictor (and its rules) use only these
+NUM_CLASSES = 9  # 0 Vocal, 1 Drums, 2 Bass, 3 Bus, 4 Guitar, 5 Keys, 6 Synth, 7 Strings, 8 Horns
+CLS_H = 64
+REG_IN = BASE_DIM + NUM_CLASSES
 REG_H1 = 40
 REG_H2 = 40
 REG_OUT = 14
@@ -108,6 +110,81 @@ def rule_targets(cls: int, feats: list[float]) -> list[float]:
         range_db = clamp(14.0 + 0.25 * spread, 12.0, 22.0)
         sc_lpf = clamp(2600.0 - 4500.0 * mid_ratio, 1500.0, 3200.0)
         sc_shelf_db = 0.0
+    elif cls == 4:  # GUITAR: Opto evening, attack slow enough to keep the pick, a little lookahead
+        target_gr = clamp(3.5 + 0.15 * spread + 0.08 * (crest - 10.0), 3.0, 6.0)
+        ratio = clamp(3.0 + 0.10 * spread, 3.0, 4.5)
+        attack_ms = clamp(12.0 + 0.8 * (attack_sharp - 4.0), 8.0, 22.0)
+        release_ms = clamp(150.0 - 10.0 * trans_density, 90.0, 190.0)
+        knee_db = clamp(6.0 + 0.2 * spread, 5.0, 10.0)
+        sc_hpf = clamp(90.0 + 150.0 * sub_ratio, 90.0, 150.0)
+        lookahead_ms = 0.8
+        stereo_link = clamp(0.92 - 0.30 * stereo_w, 0.75, 0.95)
+        hold_ms = 0.0
+        rms_mix = 0.20
+        rms_len = 25.0
+        range_db = clamp(9.0 + 0.15 * spread, 8.0, 14.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = clamp((high_ratio - 0.10) * 20.0, 0.0, 3.0)
+    elif cls == 5:  # KEYS: clean and gentle, slow attack and release so notes ring naturally
+        target_gr = clamp(2.5 + 0.12 * spread + 0.06 * (crest - 12.0), 2.0, 4.5)
+        ratio = clamp(2.0 + 0.06 * spread, 2.0, 3.0)
+        attack_ms = clamp(20.0 + 0.8 * (crest - 12.0), 12.0, 32.0)
+        release_ms = clamp(220.0 - 15.0 * trans_density + 25.0 * (decay_rate < 1.0), 140.0, 280.0)
+        knee_db = clamp(9.0 + 0.2 * spread, 8.0, 13.0)
+        sc_hpf = clamp(60.0 + 120.0 * sub_ratio, 60.0, 120.0)
+        lookahead_ms = 1.0
+        stereo_link = 1.00
+        hold_ms = 0.0
+        rms_mix = 0.35
+        rms_len = 40.0
+        range_db = clamp(7.0 + 0.12 * spread, 6.0, 10.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = 0.0
+    elif cls == 6:  # SYNTH: VCA hold-in-place, medium-fast timing
+        target_gr = clamp(3.0 + 0.15 * spread + 0.06 * (crest - 9.0), 2.5, 5.5)
+        ratio = clamp(3.0 + 0.08 * spread, 3.0, 4.2)
+        attack_ms = clamp(10.0 + 0.6 * (attack_sharp - 4.0), 5.0, 16.0)
+        release_ms = clamp(120.0 - 8.0 * trans_density, 70.0, 160.0)
+        knee_db = clamp(6.0 + 0.2 * spread, 5.0, 9.0)
+        sc_hpf = clamp(80.0 + 120.0 * sub_ratio, 80.0, 150.0)
+        lookahead_ms = 0.5
+        stereo_link = clamp(0.95 - 0.40 * stereo_w, 0.70, 0.95)
+        hold_ms = 0.0
+        rms_mix = 0.25
+        rms_len = 30.0
+        range_db = clamp(9.0 + 0.15 * spread, 8.0, 14.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = 0.0
+    elif cls == 7:  # STRINGS: slow Opto with heavy RMS so swells are smoothed, never pumped
+        target_gr = clamp(2.5 + 0.12 * spread, 2.0, 4.5)
+        ratio = clamp(2.0 + 0.05 * spread, 2.0, 2.8)
+        attack_ms = clamp(28.0 + 0.5 * (crest - 10.0), 20.0, 42.0)
+        release_ms = clamp(260.0 - 12.0 * trans_density, 180.0, 360.0)
+        knee_db = clamp(11.0 + 0.2 * spread, 10.0, 15.0)
+        sc_hpf = clamp(70.0 + 120.0 * sub_ratio, 70.0, 130.0)
+        lookahead_ms = 1.5
+        stereo_link = 1.00
+        hold_ms = 0.0
+        rms_mix = 0.50
+        rms_len = 60.0
+        range_db = clamp(7.0 + 0.12 * spread, 6.0, 10.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = 0.0
+    elif cls == 8:  # HORNS: fast enough to tame blasts, keeps the bite, shelf eases the brassy top
+        target_gr = clamp(3.5 + 0.15 * spread + 0.08 * (crest - 11.0), 3.0, 6.0)
+        ratio = clamp(3.0 + 0.10 * spread, 3.0, 4.5)
+        attack_ms = clamp(8.0 + 0.5 * (attack_sharp - 4.0), 5.0, 14.0)
+        release_ms = clamp(140.0 - 8.0 * trans_density, 90.0, 180.0)
+        knee_db = clamp(7.0 + 0.2 * spread, 6.0, 11.0)
+        sc_hpf = clamp(90.0 + 120.0 * sub_ratio, 90.0, 150.0)
+        lookahead_ms = 1.5
+        stereo_link = 1.00
+        hold_ms = 0.0
+        rms_mix = 0.30
+        rms_len = 30.0
+        range_db = clamp(9.0 + 0.15 * spread, 8.0, 14.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = clamp((high_ratio - 0.08) * 25.0, 0.0, 3.0)
     else:  # BUS / MIX: gentle glue + musical RMS detector + tight 4..8 dB Range safety cap
         target_gr = clamp(2.0 + 0.20 * spread + 0.08 * (crest - 7.0), 1.8, 4.2)
         ratio = clamp(1.6 + 0.10 * spread, 1.5, 2.6)
@@ -176,20 +253,36 @@ def sample_example(rng: random.Random, cls: int) -> tuple[list[float], int, list
         crest_actual, spread, trans_density, attack_sharp, decay_rate,
         sub_ratio, mid_ratio, high_ratio, stereo_w,
     ]
+    feats += [0.0] * (FEAT_DIM - BASE_DIM)  # no invented tone features
     return feats, cls, rule_targets(cls, feats)
 
 
-def load_real(csv_path: pathlib.Path) -> tuple[list, list]:
-    """Rows from tools/features.cpp (`justcomp_features extract`): split,song,stem,label,window_s,f0..f13."""
+def load_real(csv_paths: list[pathlib.Path], rng: random.Random) -> tuple[list, list]:
+    """Rows from tools/features.cpp (`justcomp_features extract` / `extract-slakh`):
+    split,song,stem,label,window_s,f0..f13.
+
+    Training rows get a random gain (-12..+6 dB on the 5 level features). How loud a track is says nothing about
+    what instrument it is, and the two datasets are mixed to different levels; without this the classifier could
+    learn "quiet = Slakh = not vocal". Stereo width is randomised for the same reason (see below)."""
     import csv
     train, test = [], []
-    with csv_path.open(newline="") as fh:
-        for row in csv.DictReader(fh):
-            feats = [float(row[f"f{i}"]) for i in range(FEAT_DIM)]
-            if not all(math.isfinite(v) for v in feats):
-                continue
-            cls = int(row["label"])
-            (train if row["split"] == "train" else test).append((feats, cls, rule_targets(cls, feats)))
+    for csv_path in csv_paths:
+        with csv_path.open(newline="") as fh:
+            for row in csv.DictReader(fh):
+                feats = [float(row[f"f{i}"]) for i in range(FEAT_DIM)]
+                if not all(math.isfinite(v) for v in feats):
+                    continue
+                cls = int(row["label"])
+                if row["split"] == "train":
+                    gain = rng.uniform(-12.0, 6.0)
+                    feats = [v + gain if d < 5 else v for d, v in enumerate(feats)]
+                    # Slakh renders every instrument in mono, while real recordings are often stereo (doubled
+                    # guitars, stereo keys, room mics). Random width on all training rows stops width meaning "not Slakh"
+                    # (randomising Slakh rows only scored worse: 76% vs 80%).
+                    feats[13] = rng.uniform(0.0, 0.45)
+                    train.append((feats, cls, rule_targets(cls, feats)))
+                else:
+                    test.append((feats, cls, rule_targets(cls, feats)))
     return train, test
 
 
@@ -230,18 +323,19 @@ def fmt_array(name: str, vals: list[float]) -> str:
 def main() -> None:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data", type=pathlib.Path,
+    parser.add_argument("--data", type=pathlib.Path, nargs="+",
                         help="features CSV from `justcomp_features extract` (real stems); omit for the synthetic fallback")
     args = parser.parse_args()
     rng = random.Random(42)
 
     if args.data:
-        train_raw, val_raw = load_real(args.data)
+        train_raw, val_raw = load_real(args.data, rng)
         print(f"Real data: {len(train_raw)} training windows, {len(val_raw)} held-out windows (test songs)")
-        cls_steps, reg_steps = 3000, 2200
+        cls_steps, reg_steps = 12000, 2200
     else:
-        train_raw = [sample_example(rng, i % NUM_CLASSES) for i in range(2400)]
-        val_raw = [sample_example(rng, i % NUM_CLASSES) for i in range(400)]
+        # Synthetic fallback only invents the original 4 sources.
+        train_raw = [sample_example(rng, i % 4) for i in range(2400)]
+        val_raw = [sample_example(rng, i % 4) for i in range(400)]
         cls_steps, reg_steps = 350, 800
     rng.shuffle(train_raw)
 
@@ -279,7 +373,7 @@ def main() -> None:
     def balanced_batch(n: int):
         return [rng.choice(by_class[i % NUM_CLASSES]) for i in range(n) if by_class[i % NUM_CLASSES]]
 
-    batch_size = 48
+    batch_size = 54  # 6 per class
     for step in range(1, cls_steps + 1):
         cls_w1.zero_grad(); cls_b1.zero_grad(); cls_w2.zero_grad(); cls_b2.zero_grad()
         batch = balanced_batch(batch_size)
@@ -341,10 +435,10 @@ def main() -> None:
         confusion[y][max(range(NUM_CLASSES), key=lambda c: p[c])] += 1
     correct = sum(confusion[c][c] for c in range(NUM_CLASSES))
     print(f"Classifier validation accuracy: {correct}/{len(val_data)} ({100.0 * correct / len(val_data):.1f}%)")
-    names = ["Vocal", "Drums", "Bass", "Bus"]
-    print("  truth \\ pred " + "".join(f"{n:>7}" for n in names))
+    names = ["Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns"]
+    print("  truth \\ pred " + "".join(f"{n:>8}" for n in names))
     for c in range(NUM_CLASSES):
-        print(f"  {names[c]:<12}" + "".join(f"{v:>7}" for v in confusion[c]))
+        print(f"  {names[c]:<12}" + "".join(f"{v:>8}" for v in confusion[c]))
 
     reg_w1 = AdamParam(REG_H1 * REG_IN, math.sqrt(2.0 / REG_IN), rng)
     reg_b1 = AdamParam(REG_H1, 0.0, rng)
@@ -370,7 +464,7 @@ def main() -> None:
             else:
                 cond = predict_probs(z)
                 tgt = targets
-            x = z + cond
+            x = z[:BASE_DIM] + cond
 
             a1 = [0.0] * REG_H1
             h1 = [0.0] * REG_H1
@@ -427,7 +521,7 @@ def main() -> None:
 
     se_sum = 0.0
     for z, y, targets, _ in val_data:
-        x = z + [1.0 if c == y else 0.0 for c in range(NUM_CLASSES)]
+        x = z[:BASE_DIM] + [1.0 if c == y else 0.0 for c in range(NUM_CLASSES)]
         h1 = [silu(reg_b1.v[o] + sum(reg_w1.v[o * REG_IN + i] * x[i] for i in range(REG_IN))) for o in range(REG_H1)]
         h2 = [silu(reg_b2.v[o] + sum(reg_w2.v[o * REG_H1 + i] * h1[i] for i in range(REG_H1))) for o in range(REG_H2)]
         preds = [sigmoid(reg_b3.v[o] + sum(reg_w3.v[o * REG_H2 + i] * h2[i] for i in range(REG_H2))) for o in range(REG_OUT)]
@@ -439,7 +533,7 @@ def main() -> None:
     out_path = pathlib.Path(__file__).resolve().parent.parent / "src" / "core" / "ModelWeights.h"
     header = (
         "// Auto-generated by scripts/train_model.py — do not edit by hand.\n"
-        + (f"// Trained on real stems: {args.data.name} ({len(train_raw)} windows; classifier held-out accuracy "
+        + (f"// Trained on real stems: {', '.join(p.name for p in args.data)} ({len(train_raw)} windows; classifier held-out accuracy "
            f"{100.0 * correct / len(val_data):.1f}%).\n" if args.data else "// Trained on synthetic data (no --data given).\n")
         + "#pragma once\n\n"
         "#include <array>\n\n"

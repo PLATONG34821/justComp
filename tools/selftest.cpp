@@ -252,10 +252,11 @@ int main()
         const auto fDrum = extract (drumL, drumR);
         const auto fVoc  = extract (vocL, vocR);
 
-        // Source detection is measured on real stems (tools/features.cpp eval); this toy loop is too unlike real
-        // drums for that, so the drum check selects the profile and tests the drum settings mapping only.
+        // Source detection is measured on real stems (tools/features.cpp eval); these toy signals are too unlike
+        // real drums and voices for that (a sum of sines has no breath or consonants), so the checks select the
+        // profile and test the settings mapping only.
         const auto pDrum = AiEngine::predictSmartLearn (fDrum, SourceProfile::Drums, 1.0f, true, false);
-        const auto pVoc  = AiEngine::predictSmartLearn (fVoc, SourceProfile::Auto, 1.0f, true, false);
+        const auto pVoc  = AiEngine::predictSmartLearn (fVoc, SourceProfile::Vocal, 1.0f, true, false);
         const auto pBass = AiEngine::predictSmartLearn (fDrum, SourceProfile::Bass, 1.0f, true, false);
         const auto pBus  = AiEngine::predictSmartLearn (fDrum, SourceProfile::Bus, 1.0f, true, false);
         const auto pDuck = AiEngine::predictSmartLearn (fDrum, SourceProfile::Auto, 1.0f, true, true);
@@ -297,6 +298,36 @@ int main()
         check (pVocFet.style == CompStyle::Fet && pVocFet.softClip && pVocFet.oversamplingOrder >= 1
                    && pVocFet.rangeDb >= 18.0f,
                "140% Intensity upgrades Vocal to 1176 FET smash + 2x OS + Soft Clip + widened Range");
+
+        // Smart Learn tests its settings on the audio it heard: GR on loud parts lands on its target.
+        {
+            auto pTest = pVoc;
+            const float target = pTest.baseTargetGrDb;
+            AiEngine::refineOnAudio (pTest, 1.0f, true, vocL.data(), vocR.data(), vocL.size(), sr);
+            auto plain = AiEngine::applyIntensity (pVoc, 1.0f, true);
+            plain.autoLufsMatch = false; plain.oversamplingOrder = 0;
+            const float before = AiEngine::measureGrDb (plain, vocL.data(), vocR.data(), vocL.size(), sr);
+            check (std::fabs (pTest.measuredGrDb - target) < 0.4f,
+                   "Learn-time test on the audio: aimed " + std::to_string (target) + " dB, level estimate gave "
+                       + std::to_string (before) + " dB, tested setting gives " + std::to_string (pTest.measuredGrDb) + " dB");
+            const auto why = AiEngine::explain (pTest);
+            check (why.find ("Tested on your audio") != std::string::npos && why.find (":1") != std::string::npos,
+                   "Smart Learn explains itself: \"" + why + "\"");
+
+            // Reference matching: a denser reference (smaller loud-to-quiet spread) -> more compression, and it gets there.
+            SignalFeatures ref = fVoc;
+            ref.dynamicSpreadDb = fVoc.dynamicSpreadDb - 3.0f;
+            auto pMatch = pVoc;
+            const float reached = AiEngine::matchReference (pMatch, ref, 1.0f, true, vocL.data(), vocR.data(), vocL.size(), sr);
+            SignalFeatures denser = ref;
+            denser.dynamicSpreadDb -= 3.0f;
+            auto pDense = pVoc;
+            AiEngine::matchReference (pDense, denser, 1.0f, true, vocL.data(), vocR.data(), vocL.size(), sr);
+            check (std::fabs (reached - ref.dynamicSpreadDb) < 0.6f && pDense.measuredGrDb > pMatch.measuredGrDb + 1.0f,
+                   "Reference match: spread " + std::to_string (fVoc.dynamicSpreadDb) + " -> " + std::to_string (reached)
+                       + " dB (reference " + std::to_string (ref.dynamicSpreadDb) + " dB) with " + std::to_string (pMatch.measuredGrDb)
+                       + " dB GR; a 3 dB denser reference asks for " + std::to_string (pDense.measuredGrDb) + " dB");
+        }
 
         check (pDuck.smartDucking && pDuck.params.style == CompStyle::Clean
                    && pDuck.params.lookaheadMs >= 1.8f && pDuck.params.holdMs >= 15.0f
@@ -355,6 +386,31 @@ int main()
                    && rideVerse.thresholdDeltaDb < -2.0f,
                "Learn-anchored Auto-Ride has 0 dB offset at learned level and rides "
                    + std::to_string (rideVerse.thresholdDeltaDb) + " dB on quiet verse");
+
+        // Mode-aware: in Expand, bursts don't pull the threshold down; the section level still moves it.
+        CompParams expBase = base; expBase.mode = CompMode::Expand;
+        SignalFeatures burst = liveSame; burst.rmsP50Db = -15.0f; // short burst well above the phrase level
+        SignalFeatures phrase = liveSame;
+        AiEngine aiC, aiE;
+        AutoRideOffsets rc {}, re {};
+        for (int i = 0; i < 30; ++i)
+        {
+            rc = aiC.updateAutoRide (burst, phrase, base, 1.0f, true, &learnedBase);
+            re = aiE.updateAutoRide (burst, phrase, expBase, 1.0f, true, &learnedBase);
+        }
+        check (std::fabs (re.makeupDeltaDb) < 1e-4f && (re.thresholdDeltaDb >= rc.thresholdDeltaDb - 1e-4f || model::kRide.burstGain < 0),
+               "Auto-Ride in Expand mode: no burst clamp or makeup ride (" + std::to_string (re.thresholdDeltaDb) + " vs compress "
+                   + std::to_string (rc.thresholdDeltaDb) + " dB)");
+
+        // Ratio rider: a much more dynamic passage nudges the ratio up (when the trained gain uses it).
+        SignalFeatures spiky = liveSame; spiky.crestDb = learnedBase.crestDb + 6.0f;
+        AiEngine aiR;
+        AutoRideOffsets rr {};
+        for (int i = 0; i < 40; ++i) rr = aiR.updateAutoRide (spiky, spiky, base, 1.0f, true, &learnedBase);
+        const auto eff = AiEngine::combineWithRide (base, rr);
+        check (model::kRide.ratioGain <= 0.0f ? std::fabs (rr.ratioScale - 1.0f) < 1e-3f
+                                              : (rr.ratioScale > 1.0f && eff.ratio > base.ratio && eff.ratio <= base.ratio * 1.36f),
+               "Ratio ride on a more dynamic passage: x" + std::to_string (rr.ratioScale) + " -> " + std::to_string (eff.ratio) + ":1");
     }
 
     std::printf ("5. v0.3/v0.4 Modes, Hold/Range, Sidechain EQ, Mid/Side & Listen\n");
@@ -571,6 +627,111 @@ int main()
             check (std::fabs (msMid) < 0.2 && lrMid < -6.0,
                    "M/S detection leaves quiet mid untouched (" + std::to_string (msMid) + " dB) vs L/R ("
                        + std::to_string (lrMid) + " dB)");
+        }
+
+        // Mid-Only & Side-Only isolation (even with 100% Stereo Link!)
+        {
+            auto measureMidAndSide = [&] (StereoMode sm) {
+                CompParams m = base; m.thresholdDb = -26.0f; m.ratio = 6.0f; m.stereoLink = 1.0f; m.stereoMode = sm;
+                Compressor c; c.prepare (sr); c.setParams (m, true);
+                std::vector<float> sl, sr2, ml, mr;
+                tone (-8.0f, 900.0, sr, sl, sr2, -1.0f);  // loud side
+                tone (-8.0f, 320.0, sr, ml, mr, 1.0f);    // loud mid
+                std::vector<float> l (sl.size()), r (sl.size()), outMid (sl.size()), outSide (sl.size());
+                for (std::size_t i = 0; i < l.size(); ++i) { l[i] = sl[i] + ml[i]; r[i] = sr2[i] + mr[i]; }
+                c.process (l.data(), r.data(), l.size());
+                for (std::size_t i = 0; i < l.size(); ++i) { outMid[i] = 0.5f * (l[i] + r[i]); outSide[i] = 0.5f * (l[i] - r[i]); }
+                return std::pair<double, double> {
+                    20.0 * std::log10 (rmsRange (outMid, sr / 2, l.size()) / rmsRange (ml, sr / 2, l.size())),
+                    20.0 * std::log10 (rmsRange (outSide, sr / 2, l.size()) / rmsRange (sl, sr / 2, l.size()))
+                };
+            };
+            const auto [midG_midOnly, sideG_midOnly]   = measureMidAndSide (StereoMode::MidOnly);
+            const auto [midG_sideOnly, sideG_sideOnly] = measureMidAndSide (StereoMode::SideOnly);
+            check (midG_midOnly < -10.0 && std::fabs (sideG_midOnly) < 0.02
+                       && sideG_sideOnly < -10.0 && std::fabs (midG_sideOnly) < 0.02,
+                   "Mid-Only compresses Mid (" + std::to_string (midG_midOnly) + " dB, Side " + std::to_string (sideG_midOnly)
+                       + " dB); Side-Only compresses Side (" + std::to_string (sideG_sideOnly) + " dB, Mid " + std::to_string (midG_sideOnly) + " dB)");
+        }
+
+        // Minimum-Phase oversampling (0-sample latency across 2x..16x, unity passband) + ADAA clipper
+        {
+            for (int order : { 1, 2, 3, 4 })
+            {
+                StereoOversampler os;
+                const int lat = StereoOversampler::latencySamples (order, true);
+                const int n = 4096;
+                std::vector<float> x ((std::size_t) n), y ((std::size_t) n);
+                for (int i = 0; i < n; ++i)
+                {
+                    x[(std::size_t) i] = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * i / sr);
+                    float u[StereoOversampler::kMaxFactor];
+                    os.upsample (0, order, x[(std::size_t) i], u, true);
+                    y[(std::size_t) i] = os.downsample (0, order, u, true);
+                }
+                const double gainErrDb = std::fabs (20.0 * std::log10 (rmsRange (y, 500, 3800) / rmsRange (x, 500, 3800)));
+                check (lat == 0 && gainErrDb < 0.02,
+                       std::to_string (1 << order) + "x Minimum-Phase oversampler: 0-sample latency, 1 kHz gain err "
+                           + std::to_string (gainErrDb) + " dB");
+            }
+        }
+
+        // Program-Dependent Auto-Release: brief transient burst recovers much faster than sustained note
+        {
+            auto grAfterSilence = [&] (int hitSamples) {
+                CompParams ar = base; ar.thresholdDb = -24.0f; ar.ratio = 6.0f; ar.attackMs = 0.5f;
+                ar.releaseMs = 120.0f; ar.autoRelease = true;
+                Compressor c; c.prepare (sr); c.setParams (ar, true);
+                std::vector<float> l, r;
+                tone (-4.0f, 500.0, hitSamples, l, r);
+                c.process (l.data(), r.data(), l.size());
+                std::vector<float> z ((std::size_t) (sr / 16), 0.0f), z2 = z; // ~62 ms release check
+                c.process (z.data(), z2.data(), z.size());
+                std::vector<float> probe (32, 0.0f), probe2 = probe;
+                return c.process (probe.data(), probe2.data(), probe.size()).gainReductionDb;
+            };
+            const float grShortHit  = grAfterSilence (sr / 200); // 5 ms transient spike
+            const float grSustained = grAfterSilence (sr / 2);   // 500 ms sustained note
+            check (grSustained > grShortHit * 2.2f,
+                   "Auto-Release recovers fast after 5 ms transient (" + std::to_string (grShortHit)
+                       + " dB left) vs slow after 500 ms sustain (" + std::to_string (grSustained) + " dB left)");
+        }
+
+        // True Feedback topology: hits calibrated steady-state target GR cleanly without oscillation
+        {
+            CompParams fb = base; fb.thresholdDb = -22.0f; fb.ratio = 4.0f; fb.attackMs = 2.0f; fb.releaseMs = 120.0f;
+            fb.feedback = true; fb.style = CompStyle::Vca;
+            const double fbGain = steadyGainDb (fb, -10.0f, 1000.0);
+            check (std::fabs (fbGain + 9.0) < 0.75,
+                   "True Feedback topology hits calibrated 4:1 steady-state GR (" + std::to_string (fbGain) + " dB)");
+        }
+
+        // 4-Band Complementary Spectral Taming: tames harsh 3.5 kHz resonance while preserving 250 Hz body
+        {
+            CompParams sp = base; sp.thresholdDb = -20.0f; sp.ratio = 4.0f; sp.attackMs = 1.0f; sp.releaseMs = 80.0f;
+            sp.scLpfHz = 1000.0f; sp.scLpfSlope = 2; // prevent broadband detector from reacting to 3.5 kHz
+            Compressor cOff, cOn;
+            cOff.prepare (sr); cOn.prepare (sr);
+            cOff.setParams (sp, true);
+            sp.spectral = 1.0f;
+            cOn.setParams (sp, true);
+
+            std::vector<float> bodyL, bodyR, harshL, harshR;
+            tone (-24.0f, 250.0, sr, bodyL, bodyR);
+            tone (-6.0f, 3500.0, sr, harshL, harshR);
+            std::vector<float> l0 (sr), r0 (sr), l1 (sr), r1 (sr);
+            for (int i = 0; i < sr; ++i)
+            {
+                l0[(std::size_t) i] = l1[(std::size_t) i] = bodyL[(std::size_t) i] + harshL[(std::size_t) i];
+                r0[(std::size_t) i] = r1[(std::size_t) i] = bodyR[(std::size_t) i] + harshR[(std::size_t) i];
+            }
+            cOff.process (l0.data(), r0.data(), (std::size_t) sr);
+            cOn.process (l1.data(), r1.data(), (std::size_t) sr);
+            const double rmsOff = rmsRange (l0, sr / 2, (std::size_t) sr);
+            const double rmsOn  = rmsRange (l1, sr / 2, (std::size_t) sr);
+            const double tameDb = 20.0 * std::log10 (rmsOn / rmsOff);
+            check (tameDb < -4.5,
+                   "4-band Spectral mode tames poking 3.5 kHz harshness by " + std::to_string (tameDb) + " dB (0 samples latency)");
         }
     }
 

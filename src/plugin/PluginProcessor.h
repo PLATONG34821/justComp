@@ -40,6 +40,7 @@ public:
         float inputLufs = -70.0f;
         float outputLufsEst = -70.0f;
         float crestDb = 0.0f;
+        float subRatio = 0.0f; // share of energy below 120 Hz over the last 2 s
         int latencySamples = 0;
         double sampleRate = 48000.0;
         bool sidechainBusConnected = false;
@@ -61,6 +62,16 @@ public:
 
     juce::AudioProcessorValueTreeState& parameters() { return apvts; }
     const juce::AudioProcessorValueTreeState& parameters() const { return apvts; }
+    juce::UndoManager& getUndoManager() { return undoManager; }
+
+    // ---- Undo / Redo & A/B Compare (message thread)
+    bool canUndo() const { return undoManager.canUndo(); }
+    bool canRedo() const { return undoManager.canRedo(); }
+    void undo();
+    void redo();
+    int getActiveAbSlot() const { return activeAbSlot; }
+    void toggleAbSlot();
+    void copyAbSlot();
 
     // ---- AI controls (message thread)
     void startLearn();
@@ -71,6 +82,16 @@ public:
     bool isLearning() const { return learningState.load (std::memory_order_relaxed); }
     bool hasLearnedModel() const { return hasLearned.load (std::memory_order_relaxed); }
     juce::String statusLine() const;
+    juce::String explanation() const;
+
+    /** Reference matching (message thread): sets the threshold so the learned audio, compressed, has the reference's
+        crest factor. Returns a sentence for the UI. */
+    juce::String matchReference (const juce::File& referenceAudio);
+
+    /** One problem worth fixing right now, with a one-click fix (message thread). */
+    struct Warning { juce::String text; juce::String paramId; float fixValue = 0.0f; };
+    Warning currentWarning (const Telemetry&);
+    void applyWarningFix (const Warning&);
 
     Telemetry getTelemetry() const;
     void copyScopeHistory (std::array<ScopePoint, kScopePoints>& dest) const;
@@ -118,7 +139,10 @@ private:
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
     int currentProgram = 0;
+    int activeAbSlot = 0;
+    std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots {};
 
+    juce::UndoManager undoManager { 30000, 30 };
     juce::AudioProcessorValueTreeState apvts;
 
     // Raw atomic parameter pointers (real-time safe)
@@ -165,6 +189,10 @@ private:
     std::atomic<float>* pScBellDb = nullptr;
     std::atomic<float>* pStereoMode = nullptr;
     std::atomic<float>* pListen = nullptr;
+    std::atomic<float>* pAutoRelease = nullptr;
+    std::atomic<float>* pFeedback = nullptr;
+    std::atomic<float>* pSpectral = nullptr;
+    std::atomic<float>* pOsPhase = nullptr;
 
     // Real-time DSP (audio thread only)
     justcomp::Compressor compressor;
@@ -193,6 +221,7 @@ private:
     std::atomic<float> rideReleaseScale { 1.0f };
     std::atomic<float> rideScHpfDelta { 0.0f };
     std::atomic<float> rideMakeupDelta { 0.0f };
+    std::atomic<float> rideRatioScale { 1.0f };
     std::atomic<bool> rideActive { false };
 
     // Metering atomics
@@ -204,6 +233,7 @@ private:
     std::atomic<float> meterAutoLufsTrimDb { 0.0f };
     std::atomic<float> meterInLufs { -70.0f };
     std::atomic<float> meterCrestDb { 0.0f };
+    std::atomic<float> meterSubRatio { 0.0f };
     std::atomic<int> meterDetectedProfile { 0 };
     std::atomic<float> meterDetectedConf { 0.0f };
 
@@ -221,7 +251,14 @@ private:
     mutable juce::CriticalSection stateLock;
     justcomp::AiPrediction learnedPrediction {};
     std::atomic<bool> hasLearned { false };
-    juce::String lastSummary;
+    juce::String lastSummary, lastExplanation;
+    // Up to 15 s of the audio Smart Learn heard (analyzer thread writes while learning; stateLock once done)
+    std::vector<float> learnAudioL, learnAudioR, learnAudioPendingL, learnAudioPendingR;
+    double learnAudioRate = 48000.0;
+    // Warning hysteresis (message thread)
+    float warnGrAvg = 0.0f, warnGrMin = 0.0f, warnGrMax = 0.0f;
+    int warnHoldTicks = 0;
+    Warning heldWarning;
     juce::String currentPresetName { "Init" };
     std::atomic<int> suppressIntensityCallback { 0 };
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);

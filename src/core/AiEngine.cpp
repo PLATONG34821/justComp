@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <vector>
 
 namespace justcomp
 {
@@ -57,6 +59,11 @@ CompStyle selectStyleForSource (SourceProfile profile, const SignalFeatures& f, 
             return CompStyle::Vca;  // Punchy console VCA snap
         case SourceProfile::Bass:
             return f.attackSharpness >= 4.8f ? CompStyle::Vca : CompStyle::Opto;
+        case SourceProfile::Guitar:  return CompStyle::Opto; // LA-2A-style evening of strums and lines
+        case SourceProfile::Keys:    return CompStyle::Clean; // transparent: piano/organ tone stays untouched
+        case SourceProfile::Synth:   return CompStyle::Vca;
+        case SourceProfile::Strings: return CompStyle::Opto;
+        case SourceProfile::Horns:   return f.crestDb > 12.0f ? CompStyle::Fet : CompStyle::Opto; // 1176 on spiky brass
         case SourceProfile::Bus:
         case SourceProfile::Auto:
             return f.crestDb > 10.8f ? CompStyle::Vca : CompStyle::Clean;
@@ -65,7 +72,7 @@ CompStyle selectStyleForSource (SourceProfile profile, const SignalFeatures& f, 
 }
 } // namespace
 
-std::array<float, 4> AiEngine::classify (const SignalFeatures& features, SourceProfile& topOut, float& confOut)
+std::array<float, kNumProfiles> AiEngine::classify (const SignalFeatures& features, SourceProfile& topOut, float& confOut)
 {
     const auto z = normalizeFeatures (features);
 
@@ -91,25 +98,23 @@ std::array<float, 4> AiEngine::classify (const SignalFeatures& features, SourceP
         maxLogit = std::max (maxLogit, acc);
     }
 
-    std::array<float, 4> probs {};
+    static_assert (model::kNumClasses == kNumProfiles, "retrain: scripts/train_model.py must match SourceProfile");
+    std::array<float, kNumProfiles> probs {};
     float sumExp = 0.0f;
-    for (int c = 0; c < 4; ++c)
+    for (int c = 0; c < kNumProfiles; ++c)
     {
         probs[(std::size_t) c] = std::exp (logits[(std::size_t) c] - maxLogit);
         sumExp += probs[(std::size_t) c];
     }
     int bestIdx = 0;
-    for (int c = 0; c < 4; ++c)
+    for (int c = 0; c < kNumProfiles; ++c)
     {
         probs[(std::size_t) c] /= std::max (sumExp, 1.0e-9f);
         if (probs[(std::size_t) c] > probs[(std::size_t) bestIdx])
             bestIdx = c;
     }
 
-    static constexpr SourceProfile mapIdx[4] {
-        SourceProfile::Vocal, SourceProfile::Drums, SourceProfile::Bass, SourceProfile::Bus
-    };
-    topOut = mapIdx[bestIdx];
+    topOut = (SourceProfile) (bestIdx + 1);
     confOut = probs[(std::size_t) bestIdx];
     return probs;
 }
@@ -168,22 +173,25 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features,
         return pred;
     }
 
-    std::array<float, 4> cond = pred.classProbs;
+    std::array<float, kNumProfiles> cond = pred.classProbs;
     if (selectedProfile != SourceProfile::Auto)
     {
-        cond = { 0.0f, 0.0f, 0.0f, 0.0f };
-        const int idx = std::clamp ((int) selectedProfile - 1, 0, 3);
+        cond = {};
+        const int idx = std::clamp ((int) selectedProfile - 1, 0, kNumProfiles - 1);
         cond[(std::size_t) idx] = 1.0f;
         pred.detectedProfile = selectedProfile;
         pred.confidence = 1.0f;
     }
 
     const auto z = normalizeFeatures (features);
+    // The settings predictor sees the base features only (what its rules are written in), then the class.
+    static_assert (model::kFeatDim == (int) SignalFeatures::kDim && model::kRegIn == (int) SignalFeatures::kBaseDim + kNumProfiles,
+                   "retrain: scripts/train_model.py must match SignalFeatures");
     std::array<float, model::kRegIn> regIn {};
-    for (int i = 0; i < model::kFeatDim; ++i)
+    for (int i = 0; i < (int) SignalFeatures::kBaseDim; ++i)
         regIn[(std::size_t) i] = z[(std::size_t) i];
-    for (int c = 0; c < 4; ++c)
-        regIn[(std::size_t) (model::kFeatDim + c)] = cond[(std::size_t) c];
+    for (int c = 0; c < kNumProfiles; ++c)
+        regIn[(std::size_t) ((int) SignalFeatures::kBaseDim + c)] = cond[(std::size_t) c];
 
     std::array<float, model::kRegHidden1> h1 {};
     for (int o = 0; o < model::kRegHidden1; ++o)
@@ -232,9 +240,17 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features,
     pred.params.scShelfDb     = u[13] < 0.08f ? 0.0f : u[13] * 6.0f;
     pred.params.scShelfHz     = pred.params.scShelfDb > 0.0f ? 6000.0f : 8000.0f;
     pred.params.scHpfSlope    = (pred.detectedProfile == SourceProfile::Vocal
-                                 || pred.detectedProfile == SourceProfile::Bus) ? 1 : 0; // 24 dB/oct on Vocal/Bus
+                                 || pred.detectedProfile == SourceProfile::Bus
+                                 || pred.detectedProfile == SourceProfile::Horns) ? 1 : 0; // 24 dB/oct on Vocal/Bus/Horns
     pred.params.mode          = CompMode::Compress;
     pred.params.style         = selectStyleForSource (pred.detectedProfile, features, intensity);
+    pred.params.autoRelease   = (pred.detectedProfile != SourceProfile::Drums); // Program-dependent release on Vocal/Bass/Bus
+    pred.params.feedback      = (pred.params.style == CompStyle::Opto || pred.params.style == CompStyle::Fet);
+    pred.params.spectral      = pred.detectedProfile == SourceProfile::Vocal ? 0.25f
+                              : pred.detectedProfile == SourceProfile::Bus   ? 0.20f
+                              : pred.detectedProfile == SourceProfile::Bass  ? 0.12f
+                              : pred.detectedProfile == SourceProfile::Guitar || pred.detectedProfile == SourceProfile::Horns ? 0.18f
+                              : pred.detectedProfile == SourceProfile::Synth ? 0.10f : 0.0f;
     pred.params.softClip      = (pred.detectedProfile == SourceProfile::Drums || features.peakDb > -3.5f);
     pred.params.oversamplingOrder = (pred.params.softClip || pred.params.style == CompStyle::Fet) ? 1 : 0; // auto 2x OS when saturating/clipping!
     pred.params.mix           = 1.0f;
@@ -249,12 +265,14 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
     CompParams p = base.params;
     const float k = clampf (intensity, 0.5f, 1.5f);
     p.rangeDb = clampf (base.params.rangeDb * k, 3.0f, 48.0f);
+    p.spectral = clampf (base.params.spectral * k, 0.0f, 1.0f);
 
     // Upgrade vocal/drums style to aggressive FET at >= 135% intensity, restore base style below.
     if (! base.smartDucking && k >= 1.35f
         && (base.detectedProfile == SourceProfile::Vocal || base.detectedProfile == SourceProfile::Drums))
     {
         p.style = CompStyle::Fet;
+        p.feedback = true;
         p.softClip = true;
         p.oversamplingOrder = std::max (p.oversamplingOrder, 1);
         p.rangeDb = std::max (p.rangeDb, 18.0f);
@@ -262,7 +280,8 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
 
     const float desiredGr = clampf (base.baseTargetGrDb * k, 0.8f, 16.0f);
     p.ratio = clampf (1.0f + (base.params.ratio - 1.0f) * (0.35f + 0.65f * k), 1.15f, 20.0f);
-    p.thresholdDb = solveThresholdForTargetGr (base.referenceLevelDb, desiredGr, p.ratio, p.kneeDb, p.style);
+    p.thresholdDb = clampf (solveThresholdForTargetGr (base.referenceLevelDb, desiredGr, p.ratio, p.kneeDb, p.style)
+                                + base.thresholdTrimDb, -48.0f, 0.0f);
 
     if (base.smartDucking)
     {
@@ -293,6 +312,7 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm,
         rideState.active = false;
         rideState.attackScale  = 0.92f * rideState.attackScale  + 0.08f * 1.0f;
         rideState.releaseScale = 0.92f * rideState.releaseScale + 0.08f * 1.0f;
+        rideState.ratioScale   = 0.92f * rideState.ratioScale   + 0.08f * 1.0f;
         return rideState;
     }
 
@@ -307,7 +327,11 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm,
     const float expectedActiveDb = useLearned ? learnedBaseline->rmsP90Db : (baseParams.thresholdDb + 4.0f);
     const float driftFromSweetSpot = clampf (shortTerm.rmsP90Db - expectedActiveDb, -10.0f, 10.0f);
     const float phraseBurst = clampf (levelDiffDb, -8.0f, 8.0f);
-    const float targetThreshDelta = clampf ((0.42f * driftFromSweetSpot - 0.18f * phraseBurst) * k, -5.0f, 5.0f);
+    // Every mode works relative to the threshold, so following the section level keeps its action steady.
+    // Clamping down harder on short bursts only makes sense when the mode turns loud parts down.
+    const bool cutsPeaks = baseParams.mode == CompMode::Compress || baseParams.mode == CompMode::Shape;
+    const float burstTerm = cutsPeaks ? coeffs.burstGain * phraseBurst : 0.0f;
+    const float targetThreshDelta = clampf ((coeffs.driftGain * driftFromSweetSpot - burstTerm) * k, -5.0f, 5.0f);
 
     // Compare short-term transients/sub against the track's learned baseline (or 2.5 s phrase + real dataset mean).
     const float refSharp = useLearned ? learnedBaseline->attackSharpness
@@ -319,12 +343,12 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm,
     const float refSub   = useLearned ? learnedBaseline->subEnergyRatio
                          : (phrase.valid ? 0.7f * phrase.subEnergyRatio + 0.3f * model::kFeatMean[10] : model::kFeatMean[10]);
 
-    const float transientIndex = clampf ((shortTerm.attackSharpness - refSharp) / 5.5f
-                                         + (shortTerm.transientDensity - refTrans) / 5.5f, -0.6f, 1.0f);
+    const float transientIndex = clampf ((shortTerm.attackSharpness - refSharp) / coeffs.sharpNorm
+                                         + (shortTerm.transientDensity - refTrans) / coeffs.transNorm, -0.6f, 1.0f);
     const float targetAttackScale = clampf (1.0f + 0.45f * transientIndex * k, 0.65f, 1.60f);
 
-    const float sustainIndex = clampf ((refDecay - shortTerm.decayRate) / 1.6f
-                                       + (shortTerm.subEnergyRatio - refSub) * 1.1f, -0.6f, 1.0f);
+    const float sustainIndex = clampf ((refDecay - shortTerm.decayRate) / coeffs.decayNorm
+                                       + (shortTerm.subEnergyRatio - refSub) / coeffs.subNorm, -0.6f, 1.0f);
     const float targetReleaseScale = clampf (1.0f + 0.35f * sustainIndex - 0.22f * std::max (0.0f, transientIndex),
                                              0.65f, 1.50f);
 
@@ -334,16 +358,22 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm,
 
     // When closed-loop LUFS matching is off, still provide gentle threshold-ride makeup compensation;
     // when closed-loop LUFS matching is ON, Compressor's BS.1770 servo handles gain directly!
-    const float targetMakeupDelta = (autoMakeup && ! baseParams.autoLufsMatch && ! baseParams.extSidechain)
+    // More dynamic passage than the baseline (higher crest) -> a little more ratio, less dynamic -> a little less.
+    const float refCrest = useLearned ? learnedBaseline->crestDb : (phrase.valid ? phrase.crestDb : shortTerm.crestDb);
+    const float crestIndex = clampf ((shortTerm.crestDb - refCrest) / coeffs.crestNorm, -1.0f, 1.0f);
+    const float targetRatioScale = clampf (1.0f + coeffs.ratioGain * crestIndex * k, 0.75f, 1.35f);
+
+    const float targetMakeupDelta = (cutsPeaks && autoMakeup && ! baseParams.autoLufsMatch && ! baseParams.extSidechain)
         ? clampf (-targetThreshDelta * (1.0f - 1.0f / std::max (1.1f, baseParams.ratio)) * 0.55f, -2.5f, 2.5f)
         : 0.0f;
 
-    constexpr float smooth = 0.74f;
+    const float smooth = coeffs.smooth;
     rideState.thresholdDeltaDb = smooth * rideState.thresholdDeltaDb + (1.0f - smooth) * targetThreshDelta;
     rideState.attackScale      = smooth * rideState.attackScale      + (1.0f - smooth) * targetAttackScale;
     rideState.releaseScale     = smooth * rideState.releaseScale     + (1.0f - smooth) * targetReleaseScale;
     rideState.scHpfDeltaHz     = smooth * rideState.scHpfDeltaHz     + (1.0f - smooth) * targetHpfDelta;
     rideState.makeupDeltaDb    = smooth * rideState.makeupDeltaDb    + (1.0f - smooth) * targetMakeupDelta;
+    rideState.ratioScale       = smooth * rideState.ratioScale       + (1.0f - smooth) * targetRatioScale;
     return rideState;
 }
 
@@ -352,7 +382,8 @@ CompParams AiEngine::combineWithRide (const CompParams& base, const AutoRideOffs
     if (! ride.active
         && std::fabs (ride.thresholdDeltaDb) < 0.05f
         && std::fabs (ride.attackScale - 1.0f) < 0.02f
-        && std::fabs (ride.releaseScale - 1.0f) < 0.02f)
+        && std::fabs (ride.releaseScale - 1.0f) < 0.02f
+        && std::fabs (ride.ratioScale - 1.0f) < 0.01f)
     {
         return base;
     }
@@ -363,6 +394,148 @@ CompParams AiEngine::combineWithRide (const CompParams& base, const AutoRideOffs
     p.releaseMs   = clampf (base.releaseMs * ride.releaseScale, 10.0f, 1000.0f);
     p.scHpfHz     = clampf (base.scHpfHz + ride.scHpfDeltaHz, 20.0f, 400.0f);
     p.makeupDb    = clampf (base.makeupDb + ride.makeupDeltaDb, -12.0f, 24.0f);
+    p.ratio       = clampf (1.0f + (base.ratio - 1.0f) * ride.ratioScale, 1.0f, 20.0f);
     return p;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Testing settings on the learned audio
+
+namespace
+{
+constexpr std::size_t kTestBlock = 512;
+
+// The settings as they would play, minus things that would blur the measurement or cost time.
+CompParams testable (const AiPrediction& pred, float intensity, bool autoMakeup)
+{
+    auto p = AiEngine::applyIntensity (pred, intensity, autoMakeup);
+    p.autoLufsMatch = false;
+    p.oversamplingOrder = 0;
+    p.listen = ListenMode::Output;
+    p.bypass = false;
+    p.mix = 1.0f;
+    return p;
+}
+
+// Bisects pred.thresholdTrimDb in [-12, +12] dB so that `measure` (monotonic in threshold) reaches `target`.
+// `measureRises` says whether measure grows as the threshold goes up.
+template <typename Measure>
+float solveTrim (AiPrediction& pred, float target, bool measureRises, Measure&& measure)
+{
+    float lo = -12.0f, hi = 12.0f, value = 0.0f;
+    for (int i = 0; i < 12; ++i)
+    {
+        pred.thresholdTrimDb = 0.5f * (lo + hi);
+        value = measure();
+        const bool tooHigh = value > target;
+        if (tooHigh == measureRises) hi = pred.thresholdTrimDb; else lo = pred.thresholdTrimDb;
+    }
+    pred.thresholdTrimDb = 0.5f * (lo + hi);
+    return measure();
+}
+} // namespace
+
+float AiEngine::measureGrDb (const CompParams& p, const float* left, const float* right, std::size_t numSamples, double sampleRate)
+{
+    Compressor comp;
+    comp.prepare (sampleRate);
+    comp.setParams (p, true);
+    std::array<float, kTestBlock> l {}, r {};
+    std::vector<float> gr;
+    const std::size_t warm = (std::size_t) (0.3 * sampleRate);
+    for (std::size_t pos = 0; pos + kTestBlock <= numSamples; pos += kTestBlock)
+    {
+        std::copy_n (left + pos, kTestBlock, l.data());
+        std::copy_n (right + pos, kTestBlock, r.data());
+        double e = 0.0;
+        for (std::size_t i = 0; i < kTestBlock; ++i) e += 0.5 * (l[i] * l[i] + r[i] * r[i]);
+        const auto m = comp.process (l.data(), r.data(), kTestBlock);
+        if (pos >= warm && 10.0 * std::log10 (e / kTestBlock + 1.0e-12) > -50.0)
+            gr.push_back (std::fabs (m.gainReductionDb));
+    }
+    if (gr.empty()) return 0.0f;
+    const auto k = (std::size_t) (0.8 * (double) (gr.size() - 1));
+    std::nth_element (gr.begin(), gr.begin() + (long) k, gr.end());
+    return gr[k];
+}
+
+void AiEngine::refineOnAudio (AiPrediction& pred, float intensity, bool autoMakeup,
+                              const float* left, const float* right, std::size_t numSamples, double sampleRate)
+{
+    if (pred.smartDucking || numSamples < (std::size_t) (2.0 * sampleRate))
+        return;
+    const float target = clampf (pred.baseTargetGrDb * clampf (intensity, 0.5f, 1.5f), 0.8f, 16.0f);
+    pred.measuredGrDb = solveTrim (pred, target, false, [&] {
+        return measureGrDb (testable (pred, intensity, autoMakeup), left, right, numSamples, sampleRate);
+    });
+}
+
+float AiEngine::matchReference (AiPrediction& pred, const SignalFeatures& reference, float intensity, bool autoMakeup,
+                                const float* left, const float* right, std::size_t numSamples, double sampleRate)
+{
+    if (! reference.valid || numSamples < (std::size_t) (2.0 * sampleRate))
+        return -1.0f;
+    std::vector<float> l (numSamples), r (numSamples);
+    auto spreadAfter = [&] {
+        const auto p = testable (pred, intensity, autoMakeup);
+        Compressor comp;
+        comp.prepare (sampleRate);
+        comp.setParams (p, true);
+        std::copy_n (left, numSamples, l.data());
+        std::copy_n (right, numSamples, r.data());
+        FeatureAnalyzer fa;
+        fa.prepare (sampleRate);
+        for (std::size_t pos = 0; pos < numSamples; pos += kTestBlock)
+        {
+            const std::size_t n = std::min (kTestBlock, numSamples - pos);
+            comp.process (l.data() + pos, r.data() + pos, n);
+            fa.pushSamples (l.data() + pos, r.data() + pos, n);
+        }
+        return fa.computeLearnFeatures().dynamicSpreadDb;
+    };
+    // Matches the loud-to-quiet spread (p90 - p10 of 10 ms levels), not crest: slow-attack compression lets peaks
+    // through, so crest can even rise as it compresses more. Higher threshold -> less compression -> wider spread.
+    // If threshold alone can't get dense enough, the Range cap and then the ratio are opened up and it tries again.
+    float reached = solveTrim (pred, reference.dynamicSpreadDb, true, spreadAfter);
+    for (int step = 0; step < 3 && reached > reference.dynamicSpreadDb + 0.5f; ++step)
+    {
+        if (pred.params.rangeDb < 47.0f) pred.params.rangeDb = 48.0f;
+        else pred.params.ratio = std::min (20.0f, pred.params.ratio * 1.6f);
+        reached = solveTrim (pred, reference.dynamicSpreadDb, true, spreadAfter);
+    }
+    pred.measuredGrDb = measureGrDb (testable (pred, intensity, autoMakeup), left, right, numSamples, sampleRate);
+    return reached;
+}
+
+std::string AiEngine::explain (const AiPrediction& pred)
+{
+    if (! pred.learnedFeatures.valid)
+        return {};
+    const auto& p = pred.params;
+    const auto& f = pred.learnedFeatures;
+    char buf[320];
+    if (pred.smartDucking)
+    {
+        std::snprintf (buf, sizeof buf, "Ducking to the sidechain: %.1f ms lookahead and %.0f ms hold carve a pocket, "
+                                         "%.0f ms release lets it come back between hits.", p.lookaheadMs, p.holdMs, p.releaseMs);
+        return buf;
+    }
+    const char* why = pred.detectedProfile == SourceProfile::Vocal ? "smooth, even level"
+                    : pred.detectedProfile == SourceProfile::Drums ? "punch with the hits kept sharp"
+                    : pred.detectedProfile == SourceProfile::Bass  ? "a steady low end"
+                    : pred.detectedProfile == SourceProfile::Guitar  ? "even strums with the pick attack kept"
+                    : pred.detectedProfile == SourceProfile::Keys    ? "gentle control that keeps the tone natural"
+                    : pred.detectedProfile == SourceProfile::Synth   ? "a solid, upfront synth"
+                    : pred.detectedProfile == SourceProfile::Strings ? "smooth swells without pumping"
+                    : pred.detectedProfile == SourceProfile::Horns   ? "tamed blasts with the bite kept"
+                                                                    : "glue without squashing";
+    const char* attack = p.attackMs < 3.0f ? "fast attack" : p.attackMs < 15.0f ? "medium attack" : "slow attack (lets hits through)";
+    const char* knee = p.kneeDb >= 8.0f ? "soft knee" : p.kneeDb >= 3.0f ? "medium knee" : "hard knee";
+    int n = std::snprintf (buf, sizeof buf, "Aiming for %s: %.1f:1, %s, %s, %.0f ms release (%s %.0f dB crest).",
+                           why, p.ratio, attack, knee, p.releaseMs,
+                           f.crestDb > 12.0f ? "very dynamic," : f.crestDb > 8.0f ? "dynamic," : "already dense,", f.crestDb);
+    if (pred.measuredGrDb >= 0.0f && n > 0 && n < (int) sizeof buf)
+        std::snprintf (buf + n, sizeof buf - (std::size_t) n, " Tested on your audio: %.1f dB on loud parts.", pred.measuredGrDb);
+    return buf;
 }
 } // namespace justcomp
