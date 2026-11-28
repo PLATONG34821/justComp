@@ -74,9 +74,9 @@ if(APPLE)
 endif()
 
 juce_add_plugin(justComp
-    COMPANY_NAME "justComp"
+    COMPANY_NAME "just"               # the family's name in DAWs, shared with justStem
     BUNDLE_ID "com.justcomp.justcomp"
-    PLUGIN_MANUFACTURER_CODE Jcmp
+    PLUGIN_MANUFACTURER_CODE Cvtl     # justStem's manufacturer code: one company, one code
     PLUGIN_CODE Jc01
     FORMATS ${JUSTCOMP_FORMATS}
     PRODUCT_NAME "justComp"

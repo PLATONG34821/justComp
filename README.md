@@ -7,6 +7,9 @@ your audio, and tells you in one sentence what it chose and why. Everything runs
 
 <p align="center"><img src="docs/screenshots/9-ai-page.png" width="600" alt="justComp's AI page after Smart Learn"></p>
 
+justComp is part of the **just** family with [justStem](https://github.com/PLATONG34821/justStem), which splits a
+song into stems, finds its key, tempo and chords, and writes MIDI. In your DAW both are listed under **just**.
+
 ## Features
 
 - **Smart Learn:** 15 seconds of listening sets threshold, ratio, timing, knee, sidechain filters, style and more
@@ -102,7 +105,7 @@ cmake --build build
 # Run deterministic DSP + AI self-tests (incl. CPU benchmark), UI screenshot tests, and macOS AU validation
 ./build/justcomp_selftest
 ./build/justcomp_uitest_artefacts/Release/justcomp_uitest docs/screenshots
-auval -v aufx Jc01 Jcmp
+auval -v aufx Jc01 Cvtl
 
 # Plug-in validation (https://github.com/Tracktion/pluginval) — passes strictness 10 incl. GUI tests
 pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/justComp.vst3
