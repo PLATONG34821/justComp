@@ -53,12 +53,29 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      # A fresh Windows has no Visual C++ runtime: justComp must link it in.
+      - name: Check the Visual C++ runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -e
+          bin="build/justComp_artefacts/Release/VST3/justComp.vst3/Contents/x86_64-win/justComp.vst3"
+          if dumpbin //dependents "$bin" | grep -iE "msvcp140|vcruntime140"; then
+            echo "::error::$bin still needs the Visual C++ runtime"; exit 1
+          fi
+          echo "justComp links the Visual C++ runtime in"
+
       - name: DSP + AI self-test
         run: ./build/justcomp_selftest
 
-      - name: UI test (macOS)
-        if: runner.os == 'macOS'
-        run: ./build/justcomp_uitest_artefacts/Release/justcomp_uitest build/screenshots
+      - name: Test plug-in UI and audio
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a build/justcomp_uitest_artefacts/Release/justcomp_uitest build/screenshots
+          else
+            build/justcomp_uitest_artefacts/Release/justcomp_uitest build/screenshots
+          fi
 
       - name: pluginval (strictness 10)
         shell: bash
