@@ -71,7 +71,8 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then RUN="xvfb-run -a"; fi
           $RUN "$PV" --strictness-level 10 --validate-in-process --validate build/justComp_artefacts/Release/VST3/justComp.vst3
           if [ "$RUNNER_OS" = "Linux" ]; then
-            $RUN "$PV" --strictness-level 10 --validate-in-process --validate build/justComp_artefacts/Release/LV2/justComp.lv2
+            # The build also installs the LV2 to ~/.lv2; LV2 hosts load one copy per URI, so validate that one.
+            $RUN "$PV" --strictness-level 10 --validate-in-process --validate "$HOME/.lv2/justComp.lv2"
           fi
 
       - name: AU validation (macOS)
