@@ -1,4 +1,6 @@
 #include "PluginProcessor.h"
+
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginEditor.h"
 
 #include <algorithm>
@@ -64,7 +66,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "profile", 1 }, "AI Profile",
-        juce::StringArray { "Auto", "Vocal", "Drums", "Bass", "Bus" }, 0));
+        juce::StringArray { "Auto", "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns" }, 0));
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "auto_ride", 1 }, "AI Auto-Ride", false));
@@ -183,10 +185,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "stereo_mode", 1 }, "Stereo Mode",
-        juce::StringArray { "L/R", "M/S" }, 0));
+        juce::StringArray { "L/R", "M/S", "Mid Only", "Side Only" }, 0));
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "listen", 1 }, "Listen",
         juce::StringArray { "Output", "Delta", "Sidechain" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "auto_release", 1 }, "Auto Release", false));
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "feedback", 1 }, "Feedback", false));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spectral", 1 }, "Spectral",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "os_phase", 1 }, "Oversampling Phase",
+        juce::StringArray { "Linear", "Minimum" }, 0));
 
     return { params.begin(), params.end() };
 }
@@ -197,7 +210,7 @@ justCompProcessor::justCompProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                           .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
       juce::Thread ("justComp-AI"),
-      apvts (*this, nullptr, "justCompState", createParameterLayout()),
+      apvts (*this, &undoManager, "justCompState", createParameterLayout()),
       fifoL ((std::size_t) kFifoCapacity, 0.0f),
       fifoR ((std::size_t) kFifoCapacity, 0.0f)
 {
@@ -240,25 +253,31 @@ justCompProcessor::justCompProcessor()
     pScBellDb     = apvts.getRawParameterValue ("sc_bell_gain");
     pStereoMode   = apvts.getRawParameterValue ("stereo_mode");
     pListen       = apvts.getRawParameterValue ("listen");
+    pAutoRelease  = apvts.getRawParameterValue ("auto_release");
+    pFeedback     = apvts.getRawParameterValue ("feedback");
+    pSpectral     = apvts.getRawParameterValue ("spectral");
+    pOsPhase      = apvts.getRawParameterValue ("os_phase");
 
     apvts.addParameterListener ("intensity", this);
     apvts.addParameterListener ("auto_makeup", this);
     apvts.addParameterListener ("auto_ride", this);
     apvts.addParameterListener ("lookahead", this);
     apvts.addParameterListener ("oversampling", this);
+    apvts.addParameterListener ("os_phase", this);
 
     compressor.prepare (48000.0);
     compressor.setParams (readBaseParams(), true);
     setLatencySamples (compressor.latencySamples());
     reportedLatency.store (compressor.latencySamples(), std::memory_order_relaxed);
     analyzer.prepare (48000.0);
+    undoManager.clearUndoHistory();
     startThread (juce::Thread::Priority::normal);
 }
 
 justCompProcessor::~justCompProcessor()
 {
     alive->store (false, std::memory_order_release);
-    for (const char* id : { "intensity", "auto_makeup", "auto_ride", "lookahead", "oversampling" })
+    for (const char* id : { "intensity", "auto_makeup", "auto_ride", "lookahead", "oversampling", "os_phase" })
         apvts.removeParameterListener (id, this);
     stopThread (2000);
 }
@@ -336,8 +355,13 @@ justcomp::CompParams justCompProcessor::readBaseParams() const
     p.scLpfHz           = pScLpf->load (std::memory_order_relaxed);
     p.scBellHz          = pScBellHz->load (std::memory_order_relaxed);
     p.scBellDb          = pScBellDb->load (std::memory_order_relaxed);
-    p.midSide           = pStereoMode->load (std::memory_order_relaxed) > 0.5f;
+    p.stereoMode        = (justcomp::StereoMode) std::clamp ((int) std::round (pStereoMode->load (std::memory_order_relaxed)), 0, 3);
+    p.midSide           = (p.stereoMode != justcomp::StereoMode::LR);
     p.listen            = (justcomp::ListenMode) std::clamp ((int) std::round (pListen->load (std::memory_order_relaxed)), 0, 2);
+    p.autoRelease       = pAutoRelease->load (std::memory_order_relaxed) > 0.5f;
+    p.feedback          = pFeedback->load (std::memory_order_relaxed) > 0.5f;
+    p.spectral          = pSpectral->load (std::memory_order_relaxed) * 0.01f;
+    p.minPhaseOs        = pOsPhase->load (std::memory_order_relaxed) > 0.5f;
     return p;
 }
 
@@ -403,6 +427,7 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         ride.releaseScale     = rideReleaseScale.load (std::memory_order_relaxed);
         ride.scHpfDeltaHz     = rideScHpfDelta.load (std::memory_order_relaxed);
         ride.makeupDeltaDb    = rideMakeupDelta.load (std::memory_order_relaxed);
+        ride.ratioScale       = rideRatioScale.load (std::memory_order_relaxed);
         ride.active           = rideActive.load (std::memory_order_relaxed);
         effective = justcomp::AiEngine::combineWithRide (base, ride);
     }
@@ -473,8 +498,73 @@ void justCompProcessor::finishLearn()
     notify();
 }
 
+void justCompProcessor::undo()
+{
+    if (undoManager.undo())
+        sendChangeMessage();
+}
+
+void justCompProcessor::redo()
+{
+    if (undoManager.redo())
+        sendChangeMessage();
+}
+
+void justCompProcessor::toggleAbSlot()
+{
+    abSlots[(std::size_t) activeAbSlot] = createStateXml();
+    const int next = 1 - activeAbSlot;
+    activeAbSlot = next;
+    if (abSlots[(std::size_t) next] == nullptr)
+    {
+        abSlots[(std::size_t) next] = createStateXml();
+        sendChangeMessage();
+        return;
+    }
+
+    const auto tree = juce::ValueTree::fromXml (*abSlots[(std::size_t) next]);
+    if (! tree.isValid())
+        return;
+
+    undoManager.beginNewTransaction ("Switch A/B");
+    suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+    {
+        const juce::ScopedLock sl (stateLock);
+        hasLearned.store ((bool) tree.getProperty ("hasLearned", false), std::memory_order_release);
+        lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
+        lastExplanation = tree.getProperty ("learnedExplanation", juce::String()).toString();
+        learnAudioL.clear(); // the audio itself isn't saved; Learn again to test or match
+        learnAudioR.clear();
+        if (tree.hasProperty ("presetName"))
+            currentPresetName = tree.getProperty ("presetName").toString();
+    }
+    for (auto* param : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+            if (const auto child = tree.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
+            {
+                const float norm = rp->convertTo0to1 ((float) child.getProperty ("value"));
+                if (std::abs (rp->getValue() - norm) > 1.0e-6f)
+                {
+                    rp->beginChangeGesture();
+                    rp->setValueNotifyingHost (norm);
+                    rp->endChangeGesture();
+                }
+            }
+    suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+    sendChangeMessage();
+}
+
+void justCompProcessor::copyAbSlot()
+{
+    abSlots[(std::size_t) (1 - activeAbSlot)] = createStateXml();
+    sendChangeMessage();
+}
+
 void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp, bool resetNeutral)
 {
+    if (resetNeutral)
+        undoManager.beginNewTransaction ("Smart Learn");
+
     auto setParam = [this] (const char* id, float plainValue) {
         if (auto* param = apvts.getParameter (id))
         {
@@ -508,12 +598,16 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bo
         setParam ("sc_hpf_slope",  (float) p.scHpfSlope);
         setParam ("sc_shelf_freq", p.scShelfHz);
         setParam ("sc_shelf_gain", p.scShelfDb);
+        setParam ("auto_release",  p.autoRelease ? 1.0f : 0.0f);
+        setParam ("feedback",      p.feedback ? 1.0f : 0.0f);
+        setParam ("spectral",      p.spectral * 100.0f);
     }
     if (resetNeutral)
     {
         // Clear any leftover preset settings (M/S, parallel mix, narrow SC bells, Delta/SC listen).
         setParam ("mix",           100.0f);
         setParam ("stereo_mode",   0.0f);
+        setParam ("os_phase",      0.0f);
         setParam ("floor",         -72.0f);
         setParam ("sc_gain",       0.0f);
         setParam ("sc_lpf_slope",  0.0f);
@@ -531,12 +625,13 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bo
 
 void justCompProcessor::parameterChanged (const juce::String& parameterID, float)
 {
-    if (parameterID == "lookahead" || parameterID == "oversampling")
+    if (parameterID == "lookahead" || parameterID == "oversampling" || parameterID == "os_phase")
     {
         const double srNow = currentSampleRate.load (std::memory_order_relaxed);
         const int lookSamp = (int) std::round (pLookahead->load (std::memory_order_relaxed) * 0.001 * srNow);
         const int osOrd = std::clamp ((int) std::round (pOversampling->load (std::memory_order_relaxed)), 0, 4);
-        const int totalLat = lookSamp + justcomp::StereoOversampler::latencySamples (osOrd);
+        const bool minPh = pOsPhase->load (std::memory_order_relaxed) > 0.5f;
+        const int totalLat = lookSamp + justcomp::StereoOversampler::latencySamples (osOrd, minPh);
         if (reportedLatency.exchange (totalLat, std::memory_order_relaxed) != totalLat)
             setLatencySamples (totalLat);
         return;
@@ -551,6 +646,7 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
             rideReleaseScale.store (1.0f, std::memory_order_relaxed);
             rideScHpfDelta.store (0.0f, std::memory_order_relaxed);
             rideMakeupDelta.store (0.0f, std::memory_order_relaxed);
+            rideRatioScale.store (1.0f, std::memory_order_relaxed);
             rideActive.store (false, std::memory_order_relaxed);
         }
         return;
@@ -595,7 +691,14 @@ void justCompProcessor::run()
         }
 
         if (learnResetRequested.exchange (false, std::memory_order_acq_rel))
+        {
             analyzer.resetLearn();
+            learnAudioPendingL.clear();
+            learnAudioPendingR.clear();
+            learnAudioRate = currentSampleRate.load (std::memory_order_relaxed);
+            learnAudioPendingL.reserve ((std::size_t) (15.5 * learnAudioRate));
+            learnAudioPendingR.reserve ((std::size_t) (15.5 * learnAudioRate));
+        }
 
         int ready = audioFifo.getNumReady();
         if (ready <= 0)
@@ -623,6 +726,19 @@ void justCompProcessor::run()
             audioFifo.finishedRead (n1 + n2);
             completedFrames += analyzer.pushSamples (tempL.data(), tempR.data(), (std::size_t) (n1 + n2));
             ready = audioFifo.getNumReady();
+
+            // Keep the audible part of what Learn hears so its settings can be tested on it afterwards.
+            if (learningState.load (std::memory_order_relaxed)
+                && learnAudioPendingL.size() < (std::size_t) (15.0 * learnAudioRate))
+            {
+                float peak = 0.0f;
+                for (int i = 0; i < n1 + n2; ++i) peak = std::max ({ peak, std::fabs (tempL[(std::size_t) i]), std::fabs (tempR[(std::size_t) i]) });
+                if (peak > 0.00126f) // -58 dBFS, same gate as Learn
+                {
+                    learnAudioPendingL.insert (learnAudioPendingL.end(), tempL.begin(), tempL.begin() + n1 + n2);
+                    learnAudioPendingR.insert (learnAudioPendingR.end(), tempR.begin(), tempR.begin() + n1 + n2);
+                }
+            }
         }
 
         if (completedFrames <= 0)
@@ -642,6 +758,7 @@ void justCompProcessor::run()
                 float conf = 0.0f;
                 justcomp::AiEngine::classify (recent, top, conf);
                 meterCrestDb.store (recent.crestDb, std::memory_order_relaxed);
+                meterSubRatio.store (recent.subEnergyRatio, std::memory_order_relaxed);
                 meterDetectedProfile.store ((int) top, std::memory_order_relaxed);
                 meterDetectedConf.store (conf, std::memory_order_relaxed);
             }
@@ -663,16 +780,22 @@ void justCompProcessor::run()
                 learnFinishRequested.store (false, std::memory_order_relaxed);
                 learnProgressState.store (1.0f, std::memory_order_relaxed);
                 const auto feat = analyzer.computeLearnFeatures();
-                const auto selProfile = (justcomp::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0, 4);
+                const auto selProfile = (justcomp::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0, justcomp::kNumProfiles);
                 const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
                 const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
                 const bool extSc = pExtSc->load (std::memory_order_relaxed) > 0.5f;
 
-                const auto pred = justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc);
+                auto pred = justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc);
+                justcomp::AiEngine::refineOnAudio (pred, intensity, autoMakeup, learnAudioPendingL.data(),
+                                                   learnAudioPendingR.data(), learnAudioPendingL.size(), learnAudioRate);
+                pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup);
                 {
                     const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
                     const juce::ScopedLock sl (stateLock);
                     learnedPrediction = pred;
+                    learnAudioL.swap (learnAudioPendingL);
+                    learnAudioR.swap (learnAudioPendingR);
+                    lastExplanation = juce::String (justcomp::AiEngine::explain (pred));
                     lastSummary = (pred.smartDucking ? juce::String ("Smart Duck")
                                                      : juce::String (justcomp::profileName (pred.detectedProfile)))
                                 + sep + justcomp::styleName (pred.params.style)
@@ -739,6 +862,7 @@ void justCompProcessor::run()
                 rideReleaseScale.store (offsets.releaseScale, std::memory_order_relaxed);
                 rideScHpfDelta.store (offsets.scHpfDeltaHz, std::memory_order_relaxed);
                 rideMakeupDelta.store (offsets.makeupDeltaDb, std::memory_order_relaxed);
+                rideRatioScale.store (offsets.ratioScale, std::memory_order_relaxed);
                 rideActive.store (offsets.active, std::memory_order_relaxed);
             }
             else
@@ -761,6 +885,7 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
     t.autoLufsTrimDb     = meterAutoLufsTrimDb.load (std::memory_order_relaxed);
     t.inputLufs          = meterInLufs.load (std::memory_order_relaxed);
     t.crestDb            = meterCrestDb.load (std::memory_order_relaxed);
+    t.subRatio           = meterSubRatio.load (std::memory_order_relaxed);
     t.latencySamples     = reportedLatency.load (std::memory_order_relaxed);
     t.sampleRate         = currentSampleRate.load (std::memory_order_relaxed);
     t.sidechainBusConnected = scBusAvailable.load (std::memory_order_relaxed);
@@ -779,6 +904,7 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
         t.ride.releaseScale     = rideReleaseScale.load (std::memory_order_relaxed);
         t.ride.scHpfDeltaHz     = rideScHpfDelta.load (std::memory_order_relaxed);
         t.ride.makeupDeltaDb    = rideMakeupDelta.load (std::memory_order_relaxed);
+        t.ride.ratioScale       = rideRatioScale.load (std::memory_order_relaxed);
         t.ride.active           = rideActive.load (std::memory_order_relaxed);
         t.effectiveParams       = justcomp::AiEngine::combineWithRide (t.baseParams, t.ride);
     }
@@ -816,6 +942,104 @@ juce::String justCompProcessor::statusLine() const
     return lastSummary;
 }
 
+juce::String justCompProcessor::explanation() const
+{
+    const juce::ScopedLock sl (stateLock);
+    return lastExplanation;
+}
+
+juce::String justCompProcessor::matchReference (const juce::File& file)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr)
+        return "Couldn't read " + file.getFileName() + ".";
+
+    // Skip a possible quiet intro: analyse from 20 % in (Learn takes the first 15 s of audible audio from there).
+    const auto total = reader->lengthInSamples;
+    const auto start = total > (juce::int64) (reader->sampleRate * 40.0) ? total / 5 : 0;
+    const int len = (int) std::min<juce::int64> (total - start, (juce::int64) (reader->sampleRate * 60.0));
+    juce::AudioBuffer<float> buf ((int) std::max (2u, reader->numChannels), std::max (len, 1));
+    reader->read (&buf, 0, len, start, true, true);
+    justcomp::FeatureAnalyzer fa;
+    fa.prepare (reader->sampleRate);
+    fa.pushSamples (buf.getReadPointer (0), buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0), (std::size_t) len);
+    const auto ref = fa.computeLearnFeatures();
+    if (! ref.valid)
+        return "The reference is silent.";
+
+    justcomp::AiPrediction pred;
+    std::vector<float> l, r;
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (! hasLearned.load() || learnAudioL.empty() || learnedPrediction.smartDucking)
+            return "Press Learn on your track first, then match.";
+        pred = learnedPrediction;
+        l = learnAudioL;
+        r = learnAudioR;
+    }
+    const float intensity = pIntensity->load() * 0.01f;
+    const bool autoMakeup = pAutoMakeup->load() > 0.5f;
+    const float reached = justcomp::AiEngine::matchReference (pred, ref, intensity, autoMakeup, l.data(), r.data(),
+                                                              l.size(), learnAudioRate);
+    pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup);
+    const juce::ScopedLock sl (stateLock);
+    learnedPrediction = pred;
+    lastExplanation = juce::String ("Matched ") + file.getFileNameWithoutExtension() + ": loud-to-quiet spread "
+                    + juce::String (reached, 1) + " dB (reference " + juce::String (ref.dynamicSpreadDb, 1) + " dB, yours was "
+                    + juce::String (pred.learnedFeatures.dynamicSpreadDb, 1) + " dB), " + juce::String (pred.measuredGrDb, 1)
+                    + " dB of compression on loud parts.";
+    if (std::fabs (reached - ref.dynamicSpreadDb) > 1.0f)
+        lastExplanation << (reached < ref.dynamicSpreadDb ? " Your track is already denser than the reference, so this is as light as it goes."
+                                                          : " The reference is denser than this compressor can get your track.");
+    const auto text = lastExplanation;
+    {
+        const juce::ScopedUnlock su (stateLock);
+        applyCompParamsToHost (pred.params, true);
+        sendChangeMessage();
+    }
+    return text;
+}
+
+justCompProcessor::Warning justCompProcessor::currentWarning (const Telemetry& t)
+{
+    // ~30 Hz from the editor timer: slow average plus a 1 s min/max window of the gain reduction.
+    const bool playing = t.inputLufs > -60.0f && ! t.baseParams.bypass && ! t.learning;
+    const float gr = t.gainIsBoost ? 0.0f : t.gainReductionDb;
+    warnGrAvg += 0.03f * (gr - warnGrAvg);
+    warnGrMax = std::max (gr, warnGrMax - 0.25f);
+    warnGrMin = std::min (gr, warnGrMin + 0.25f);
+
+    Warning w;
+    const auto& p = t.baseParams;
+    if (! playing) {}
+    else if (t.outputPeakDb > -0.3f && ! p.softClip)
+        w = { "Output is clipping. Fix: turn on Soft Clip", "soft_clip", 1.0f };
+    else if (warnGrAvg > 14.0f && p.mode == justcomp::CompMode::Compress)
+        w = { "Squashing hard (" + juce::String (warnGrAvg, 0) + " dB). Fix: threshold +4 dB", "threshold",
+              juce::jmin (0.0f, p.thresholdDb + 4.0f) };
+    else if (t.subRatio > 0.35f && p.scHpfHz < 90.0f && warnGrMax - warnGrMin > 6.0f && ! p.extSidechain)
+        w = { "Bass is pumping the compressor. Fix: SC high-pass 120 Hz", "sc_hpf", 120.0f };
+
+    if (w.paramId.isNotEmpty()) { heldWarning = w; warnHoldTicks = 90; } // keep it up ~3 s so it doesn't flicker
+    else if (warnHoldTicks > 0 && --warnHoldTicks == 0) heldWarning = {};
+    return heldWarning;
+}
+
+void justCompProcessor::applyWarningFix (const Warning& w)
+{
+    if (auto* param = apvts.getParameter (w.paramId))
+    {
+        param->beginChangeGesture();
+        param->setValueNotifyingHost (param->convertTo0to1 (w.fixValue));
+        param->endChangeGesture();
+    }
+    heldWarning = {};
+    warnHoldTicks = 0;
+    warnGrAvg = 0.0f;
+}
+
 void justCompProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     copyXmlToBinary (*createStateXml(), destData);
@@ -824,10 +1048,15 @@ void justCompProcessor::getStateInformation (juce::MemoryBlock& destData)
 std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
 {
     auto tree = apvts.copyState();
+    for (auto* param : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+            if (auto child = tree.getChildWithProperty ("id", rp->paramID); child.isValid())
+                child.setProperty ("value", rp->convertFrom0to1 (rp->getValue()), nullptr);
     {
         const juce::ScopedLock sl (stateLock);
         tree.setProperty ("hasLearned", hasLearned.load (std::memory_order_relaxed), nullptr);
         tree.setProperty ("learnedSummary", lastSummary, nullptr);
+        tree.setProperty ("learnedExplanation", lastExplanation, nullptr);
         tree.setProperty ("presetName", currentPresetName, nullptr);
         if (hasLearned.load (std::memory_order_relaxed))
         {
@@ -850,6 +1079,9 @@ std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
             tree.setProperty ("ai_scShelfHz",  learnedPrediction.params.scShelfHz, nullptr);
             tree.setProperty ("ai_scShelfDb",  learnedPrediction.params.scShelfDb, nullptr);
             tree.setProperty ("ai_style",      (int) learnedPrediction.params.style, nullptr);
+            tree.setProperty ("ai_autoRel",    learnedPrediction.params.autoRelease, nullptr);
+            tree.setProperty ("ai_feedback",   learnedPrediction.params.feedback, nullptr);
+            tree.setProperty ("ai_spectral",   learnedPrediction.params.spectral, nullptr);
             tree.setProperty ("ai_softClip",   learnedPrediction.params.softClip, nullptr);
             tree.setProperty ("ai_os",         learnedPrediction.params.oversamplingOrder, nullptr);
             tree.setProperty ("ai_ducking",    learnedPrediction.smartDucking, nullptr);
@@ -862,6 +1094,9 @@ std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
             tree.setProperty ("ai_trans",      learnedPrediction.learnedFeatures.transientDensity, nullptr);
             tree.setProperty ("ai_decay",      learnedPrediction.learnedFeatures.decayRate, nullptr);
             tree.setProperty ("ai_sub",        learnedPrediction.learnedFeatures.subEnergyRatio, nullptr);
+            tree.setProperty ("ai_crest",      learnedPrediction.learnedFeatures.crestDb, nullptr);
+            tree.setProperty ("ai_trim",       learnedPrediction.thresholdTrimDb, nullptr);
+            tree.setProperty ("ai_measuredGr", learnedPrediction.measuredGrDb, nullptr);
         }
     }
     return tree.createXml();
@@ -885,6 +1120,9 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
         const juce::ScopedLock sl (stateLock);
         const bool learned = (bool) tree.getProperty ("hasLearned", false);
         lastSummary = tree.getProperty ("learnedSummary", juce::String()).toString();
+        lastExplanation = tree.getProperty ("learnedExplanation", juce::String()).toString();
+        learnAudioL.clear(); // the audio itself isn't saved; Learn again to test or match
+        learnAudioR.clear();
         if (tree.hasProperty ("presetName"))
             currentPresetName = tree.getProperty ("presetName").toString();
         if (learned)
@@ -908,10 +1146,13 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
             learnedPrediction.params.scShelfHz        = juce::jlimit (1000.0f, 16000.0f, (float) tree.getProperty ("ai_scShelfHz", 8000.0));
             learnedPrediction.params.scShelfDb        = juce::jlimit (-18.0f, 18.0f, (float) tree.getProperty ("ai_scShelfDb", 0.0));
             learnedPrediction.params.style            = (justcomp::CompStyle) juce::jlimit (0, 3, (int) tree.getProperty ("ai_style", 1));
+            learnedPrediction.params.autoRelease      = (bool) tree.getProperty ("ai_autoRel", false);
+            learnedPrediction.params.feedback         = (bool) tree.getProperty ("ai_feedback", false);
+            learnedPrediction.params.spectral         = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_spectral", 0.0));
             learnedPrediction.params.softClip         = (bool) tree.getProperty ("ai_softClip", false);
             learnedPrediction.params.oversamplingOrder = juce::jlimit (0, 4, (int) tree.getProperty ("ai_os", 0));
             learnedPrediction.smartDucking            = (bool) tree.getProperty ("ai_ducking", false);
-            learnedPrediction.detectedProfile         = (justcomp::SourceProfile) juce::jlimit (0, 4, (int) tree.getProperty ("ai_profile", 1));
+            learnedPrediction.detectedProfile         = (justcomp::SourceProfile) juce::jlimit (0, justcomp::kNumProfiles, (int) tree.getProperty ("ai_profile", 1));
             learnedPrediction.confidence              = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
             learnedPrediction.learnedFeatures.valid            = (bool) tree.getProperty ("ai_featValid", false);
             learnedPrediction.learnedFeatures.rmsP90Db         = juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p90Db", learnedPrediction.referenceLevelDb));
@@ -920,6 +1161,9 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
             learnedPrediction.learnedFeatures.transientDensity = juce::jlimit (0.0f, 30.0f, (float) tree.getProperty ("ai_trans", 4.0));
             learnedPrediction.learnedFeatures.decayRate        = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_decay", 2.0));
             learnedPrediction.learnedFeatures.subEnergyRatio   = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_sub", 0.35));
+            learnedPrediction.learnedFeatures.crestDb          = juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_crest", 10.0));
+            learnedPrediction.thresholdTrimDb                  = juce::jlimit (-12.0f, 12.0f, (float) tree.getProperty ("ai_trim", 0.0));
+            learnedPrediction.measuredGrDb                     = (float) tree.getProperty ("ai_measuredGr", -1.0);
         }
         hasLearned.store (learned, std::memory_order_release);
     }
@@ -933,9 +1177,13 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
                     rp->setValueNotifyingHost (norm);
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
     if (snapDsp) // host restore; a live preset load lets processBlock glide to the new values instead
+    {
         compressor.setParams (readBaseParams(), true);
+        undoManager.clearUndoHistory();
+    }
     const int lat = (int) std::round (pLookahead->load() * 0.001 * currentSampleRate.load())
-                  + justcomp::StereoOversampler::latencySamples (std::clamp ((int) std::round (pOversampling->load()), 0, 4));
+                  + justcomp::StereoOversampler::latencySamples (std::clamp ((int) std::round (pOversampling->load()), 0, 4),
+                                                                 pOsPhase->load() > 0.5f);
     reportedLatency.store (lat, std::memory_order_relaxed);
     setLatencySamples (lat);
     sendChangeMessage();
@@ -987,8 +1235,9 @@ const std::vector<FactoryPreset>& factoryPresets()
 
 constexpr const char* kPresetParamIds[] {
     "threshold", "ratio", "attack", "release", "knee", "sc_hpf", "makeup", "mix", "bypass", "auto_makeup",
-    "style", "lookahead", "stereo_link", "oversampling", "soft_clip", "ext_sc",
-    "mode", "hold", "range", "floor", "rms_mix", "rms_length", "sc_gain", "sc_lpf", "sc_bell_freq", "sc_bell_gain", "stereo_mode", "listen",
+    "style", "lookahead", "stereo_link", "oversampling", "os_phase", "soft_clip", "ext_sc",
+    "mode", "hold", "range", "floor", "rms_mix", "rms_length", "auto_release", "feedback", "spectral",
+    "sc_gain", "sc_lpf", "sc_bell_freq", "sc_bell_gain", "stereo_mode", "listen",
     "sc_hpf_slope", "sc_lpf_slope", "sc_bell_q", "sc_bell2_freq", "sc_bell2_gain", "sc_bell2_q", "sc_shelf_freq", "sc_shelf_gain"
 };
 } // namespace
@@ -1021,6 +1270,7 @@ void justCompProcessor::setCurrentProgram (int index)
         }
     };
     // Don't let the auto_makeup/intensity listeners re-apply the learned AI settings over the preset.
+    undoManager.beginNewTransaction ("Load Preset");
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     for (const char* id : kPresetParamIds)
         setPlain (id, std::nullopt);

@@ -16,6 +16,11 @@ juce::Colour Palette::forProfile (SourceProfile p)
         case SourceProfile::Drums: return juce::Colour (0xffd9a07a); // copper (matches justStem Drums)
         case SourceProfile::Bass:  return juce::Colour (0xffd8c47c); // warm gold (matches justStem Bass)
         case SourceProfile::Bus:   return juce::Colour (0xff86b6d9); // sky blue (matches justStem Mix)
+        case SourceProfile::Guitar:  return juce::Colour (0xffa6c98a); // sage
+        case SourceProfile::Keys:    return juce::Colour (0xffb59ad9); // lavender
+        case SourceProfile::Synth:   return juce::Colour (0xff7fd1c6); // teal
+        case SourceProfile::Strings: return juce::Colour (0xffd9b38a); // tan
+        case SourceProfile::Horns:   return juce::Colour (0xffe0c070); // brass
     }
     return dim;
 }
@@ -115,6 +120,16 @@ namespace icons
         // arrow-counter-clockwise (light)
         static const auto p = phosphor (
             "M222,128a94,94,0,0,1-160.47,66.47,6,6,0,0,1,8.49-8.49,82,82,0,1,0,0-115.96L42.49,97.55H88a6,6,0,0,1,0,12H28a6,6,0,0,1-6-6V43.55a6,6,0,0,1,12,0V89.06L61.53,61.53A94,94,0,0,1,222,128Z");
+        return p;
+    }
+
+    const juce::Path& redo()
+    {
+        static const auto p = [] {
+            auto r = reset();
+            r.applyTransform (juce::AffineTransform::scale (-1.0f, 1.0f).translated (1.0f, 0.0f));
+            return r;
+        }();
         return p;
     }
 } // namespace icons

@@ -52,6 +52,27 @@ inline const char* modeName (CompMode m)
     return "Compress";
 }
 
+/** Channel routing: Left/Right, Mid/Side, Mid-only (sides untouched), or Side-only (mid untouched). */
+enum class StereoMode : int
+{
+    LR = 0,
+    MS = 1,
+    MidOnly = 2,
+    SideOnly = 3
+};
+
+inline const char* stereoModeName (StereoMode m)
+{
+    switch (m)
+    {
+        case StereoMode::LR:       return "L/R";
+        case StereoMode::MS:       return "M/S";
+        case StereoMode::MidOnly:  return "MID ONLY";
+        case StereoMode::SideOnly: return "SIDE ONLY";
+    }
+    return "L/R";
+}
+
 /** What the plug-in outputs: normal result, the removed/added difference, or the filtered detector signal. */
 enum class ListenMode : int
 {
@@ -100,8 +121,15 @@ struct CompParams
     float scBell2Q = 1.2f;       // [0.3, 8]
     float scShelfHz = 8000.0f;   // [1000, 16000] Hz high shelf corner
     float scShelfDb = 0.0f;      // [-18, 18] dB (0 = off)
-    bool midSide = false;        // detect & apply gain in Mid/Side instead of Left/Right
+    bool midSide = false;        // legacy convenience flag; synced with stereoMode when set
+    StereoMode stereoMode = StereoMode::LR;
     ListenMode listen = ListenMode::Output;
+
+    // Pro flagship capabilities: program-dependent Auto-Release, Feedback detector, Spectral taming, Min-Phase OS
+    bool autoRelease = false;    // dual peak/RMS program-dependent release across all styles
+    bool feedback = false;       // route compressed output back into detector (classic hardware topology)
+    float spectral = 0.0f;       // [0, 1] 4-band complementary zero-latency dynamic resonance taming
+    bool minPhaseOs = false;     // true = 0-latency minimum-phase polyphase IIR oversampling, false = linear-phase FIR
 };
 
 struct BlockMeters
@@ -179,10 +207,21 @@ private:
         float fastGrDb = 0.0f;
         float slowGrDb = 0.0f;
         float optoMemory = 0.0f; // charges under sustained compression in Opto mode
+        float autoRelCharge = 0.0f; // program-dependent release inertia (0 = fast transient, 1 = slow sustain)
+        float fbPrevOut = 0.0f;  // z^-1 compressed sample for true feedback topology
+        float satPrevX = 0.0f;   // ADAA state for style saturator
+        float clipPrevX = 0.0f;  // ADAA state for output soft clipper
+        float specLp1 = 0.0f, specLp2 = 0.0f, specLp3 = 0.0f; // 4-band complementary TPT crossover state
+        std::array<float, 4> specEnvSq {};
+        std::array<float, 4> specGainLin { 1.0f, 1.0f, 1.0f, 1.0f };
         int holdLeft = 0;        // samples left before release may start
         float dcBlockX = 0.0f, dcBlockY = 0.0f;
 
-        void reset() { *this = {}; }
+        void reset()
+        {
+            *this = {};
+            specGainLin = { 1.0f, 1.0f, 1.0f, 1.0f };
+        }
     };
 
     void updateSidechainFilters (double effectiveSr);
@@ -191,7 +230,9 @@ private:
     void processSingleSampleAtRate (float dryL, float dryR, float scInL, float scInR,
                                     double rate, float& wetL, float& wetR,
                                     float& detDbOut, float& grDbOut, float& scOutL, float& scOutR);
-    float saturateStyle (float x, int ch, CompStyle style, float grDb) noexcept;
+    float saturateStyle (float x, int ch, CompStyle style, float grDb, bool useAdaa) noexcept;
+    float softClipAdaa (float x, int ch) noexcept;
+    float processSpectral (float x, int ch, float& extraGrDb) noexcept;
 
     double sr = 48000.0;
     float paramSmoothCoeff = 0.99f;
@@ -205,13 +246,16 @@ private:
     float sMakeupDb = 0.0f;
     float sMix = 1.0f;
     float sStereoLink = 1.0f;
+    float sSpectral = 0.0f;
     float sBypassMix = 1.0f;
 
     float cachedAttackMs = -1.0f, cachedReleaseMs = -1.0f;
     double cachedBallisticsRate = -1.0;
     CompStyle cachedStyle = CompStyle::Vca;
     float attackCoeff = 0.99f, releaseCoeff = 0.999f, slowAttackCoeff = 0.999f, slowReleaseCoeff = 0.9997f;
+    float autoFastRelCoeff = 0.995f, autoSlowRelCoeff = 0.9998f;
     float detReleaseAlpha = 0.99f, rmsAlpha = 0.99f, longRmsAlpha = 0.999f;
+    float specAlpha1 = 0.02f, specAlpha2 = 0.1f, specAlpha3 = 0.35f, specEnvAlpha = 0.99f;
     float cachedRmsLengthMs = -1.0f;
 
     // Sidechain EQ: cascaded biquad sections (HPF, LPF, 2 bells, high shelf)
@@ -235,6 +279,7 @@ private:
     int dryAlignMask = 0;
     int dryAlignWrite = 0;
     int lastOsOrder = 0;
+    bool lastMinPhaseOs = false;
 
     // Closed-loop BS.1770 LUFS loudness matcher (runs at base 1x rate)
     Biquad kwInShelfL, kwInShelfR, kwInHpL, kwInHpR;

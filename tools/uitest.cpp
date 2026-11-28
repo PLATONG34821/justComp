@@ -119,6 +119,12 @@ int main (int argc, char** argv)
         return 2;
     }
 
+    // No network from tests: the editor's update check stays off.
+   #if defined (_WIN32)
+    _putenv_s ("JUSTCOMP_NO_UPDATE_CHECK", "1");
+   #else
+    setenv ("JUSTCOMP_NO_UPDATE_CHECK", "1", 1);
+   #endif
     juce::ScopedJuceInitialiser_GUI gui;
     const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     outDir.createDirectory();
@@ -148,6 +154,15 @@ int main (int argc, char** argv)
         pumpMs (40);
         check (proc->getLatencySamples() == lat, juce::String (1 << choice) + "x oversampling reports " + juce::String (lat) + "-sample PDC latency");
     }
+    auto* phaseMenu = findMenu (*editor, "os_phase");
+    osMenu->select (2); // 4x
+    phaseMenu->select (1); // Minimum-phase -> 0 latency!
+    pumpMs (40);
+    check (phaseMenu != nullptr && proc->getLatencySamples() == 0,
+           "4x Minimum-Phase oversampling reports 0-sample PDC latency");
+    phaseMenu->select (0);
+    osMenu->select (0);
+    pumpMs (40);
     findButton (*editor, "page Main")->triggerClick();
 
     std::printf ("2. Option A — Smart Learn + Pro DSP Auto-Configuration\n");
@@ -197,7 +212,10 @@ int main (int argc, char** argv)
         proc->processBlock (block, midi);
         pumpMs (40);
     }
+    int waitedMs = 150;
     pumpMs (150);
+    for (; (proc->isLearning() || ! proc->hasLearnedModel()) && waitedMs < 5000; waitedMs += 50) pumpMs (50);
+    std::printf ("  (Finish took %d ms to apply)\n", waitedMs);
 
     check (! proc->isLearning() && proc->hasLearnedModel(), "Finish completes Smart Learn with what it heard");
 
@@ -345,6 +363,59 @@ int main (int argc, char** argv)
                && std::abs (proc->parameters().getRawParameterValue ("sc_bell_gain")->load()) < 0.05f,
            "loading the user preset restores Upward mode and flat SC bell");
     userPreset.deleteFile();
+
+    // Undo / Redo & A/B Compare slots (pump >= 120 ms so APVTS flushes gestures into UndoManager)
+    if (auto* thr = proc->parameters().getParameter ("threshold"))
+    {
+        proc->getUndoManager().beginNewTransaction ("Test Threshold");
+        thr->setValueNotifyingHost (thr->convertTo0to1 (-10.0f));
+    }
+    pumpMs (140);
+    check (proc->canUndo(), "parameter edit recorded in UndoManager");
+    findButton (*editor, "A/B")->triggerClick(); // save Slot A (-10 dB), enter Slot B (-10 dB clone)
+    pumpMs (40);
+    if (auto* thr = proc->parameters().getParameter ("threshold"))
+    {
+        proc->getUndoManager().beginNewTransaction ("Slot B Threshold");
+        thr->setValueNotifyingHost (thr->convertTo0to1 (-34.0f));
+    }
+    pumpMs (140);
+    check (proc->getActiveAbSlot() == 1
+               && std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 34.0f) < 0.1f,
+           "Slot B holds independent -34 dB threshold");
+    proc->undo();
+    pumpMs (40);
+    check (std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 10.0f) < 0.1f,
+           "Undo reverts threshold from -34 dB back to -10 dB");
+    proc->redo();
+    pumpMs (40);
+    check (std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 34.0f) < 0.1f,
+           "Redo reapplies -34 dB threshold");
+    findButton (*editor, "A/B")->triggerClick(); // back to Slot A (-10 dB)
+    pumpMs (60);
+    check (proc->getActiveAbSlot() == 0
+               && std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 10.0f) < 0.1f,
+           "A/B toggle switches cleanly back to Slot A (-10 dB)");
+
+    std::printf ("7. AI explanations, warnings & update check\n");
+    check (justcomp::UpdateCheck::isNewer ("v0.4.0", "0.3.0") && ! justcomp::UpdateCheck::isNewer ("v0.3.0", "0.3.0")
+               && ! justcomp::UpdateCheck::isNewer ("v0.2.9", "0.3.0") && justcomp::UpdateCheck::isNewer ("v0.10.0", "0.9.1")
+               && ! justcomp::UpdateCheck::isNewer ("nightly", "0.3.0"),
+           "update check compares versions (v0.4.0 > 0.3.0, v0.10.0 > 0.9.1, ignores odd tags)");
+    check (proc2->explanation().contains (":1") && proc2->explanation().contains ("Tested on your audio"),
+           "Smart Learn explanation survives save/reload: \"" + proc2->explanation() + "\"");
+    {
+        auto tel = proc->getTelemetry();
+        tel.learning = false;
+        tel.inputLufs = -14.0f;
+        tel.outputPeakDb = 0.2f;
+        tel.baseParams.softClip = false;
+        tel.baseParams.bypass = false;
+        const auto w = proc->currentWarning (tel);
+        proc->applyWarningFix (w);
+        check (w.paramId == "soft_clip" && proc->parameters().getRawParameterValue ("soft_clip")->load() > 0.5f,
+               "Clipping warning (\"" + w.text + "\") and one-click fix turns on Soft Clip");
+    }
 
     editor.reset();
     proc2.reset();

@@ -621,7 +621,11 @@ void DynamicsVisualizer::paintCurve (juce::Graphics& g, juce::Rectangle<float> a
     g.setColour (Palette::dim);
     const juce::String heading = juce::String (styleName (tel.effectiveParams.style)).toUpperCase() + " "
                                + juce::String (modeName (tel.effectiveParams.mode)).toUpperCase()
-                               + (tel.effectiveParams.midSide ? " M/S" : "") + (rideEnabled ? "  +  AUTO-RIDE" : "");
+                               + (tel.effectiveParams.feedback ? " FB" : "")
+                               + (tel.effectiveParams.stereoMode != StereoMode::LR
+                                      ? juce::String (" ") + stereoModeName (tel.effectiveParams.stereoMode)
+                                      : juce::String())
+                               + (rideEnabled ? "  +  AUTO-RIDE" : "");
     g.drawText (heading, infoArea.withHeight (12.0f), juce::Justification::topLeft, false);
 
     const char* names[3] { "IN", "GR", "OUT" };
@@ -667,7 +671,7 @@ Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& param
           currentPlain = v;
           valueLabel.setText (formatValue (v), juce::dontSendNotification);
           repaint();
-      }, nullptr),
+      }, apvts.undoManager),
       label (std::move (labelText)),
       formatValue (std::move (formatter)),
       bipolar (bipolarFromZero)
@@ -827,7 +831,7 @@ void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDeta
 // ============================================================================ ChoiceMenu
 ChoiceMenu::ChoiceMenu (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, juce::String captionText)
     : param (dynamic_cast<juce::AudioParameterChoice&> (*apvts.getParameter (paramId))),
-      attachment (param, [this] (float v) { index = juce::roundToInt (v); repaint(); }, nullptr),
+      attachment (param, [this] (float v) { index = juce::roundToInt (v); repaint(); }, apvts.undoManager),
       caption (std::move (captionText))
 {
     setName (paramId);

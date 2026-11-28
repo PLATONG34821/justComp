@@ -5,16 +5,7 @@
 function(justcomp_package target)
     cmake_parse_arguments(ARG "" "INSTALL_DIR" "" ${ARGN})
 
-    if(target MATCHES "_LV2$")
-        # LV2 is a plain folder holding the shared library + .ttl manifests (written by JUCE's helper first).
-        set(bundle "$<TARGET_FILE_DIR:${target}>")
-        set(bundle_name "${PROJECT_NAME}.lv2")
-        if(APPLE)
-            add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND codesign --force --sign - "$<TARGET_FILE:${target}>"
-                VERBATIM)
-        endif()
-    elseif(APPLE)
+    if(APPLE)
         set(bundle "$<TARGET_BUNDLE_DIR:${target}>")
         set(bundle_name "$<TARGET_BUNDLE_DIR_NAME:${target}>")
         add_custom_command(TARGET ${target} POST_BUILD

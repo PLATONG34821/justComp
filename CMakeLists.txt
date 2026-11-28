@@ -4,11 +4,14 @@ set(JUSTCOMP_LANGUAGES C CXX)
 if(APPLE)
     list(APPEND JUSTCOMP_LANGUAGES OBJC OBJCXX)
 endif()
-project(justComp VERSION 0.1.0 LANGUAGES ${JUSTCOMP_LANGUAGES})
+project(justComp VERSION 0.0.1 LANGUAGES ${JUSTCOMP_LANGUAGES})
 
 if(WIN32)
     add_compile_definitions(NOMINMAX)
 endif()
+
+# Link the Visual C++ runtime in, so a fresh Windows needs no Redistributable (as in justStem).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,28 +55,28 @@ set(JUSTCOMP_PLUGIN_SOURCES
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
     src/plugin/ui/Theme.cpp
-    src/plugin/ui/Widgets.cpp)
+    src/plugin/ui/Widgets.cpp
+    src/io/UpdateCheck.cpp)
 
 function(justcomp_juce_settings target scope)
     target_compile_definitions(${target} ${scope}
         JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
         JUSTCOMP_VERSION="${PROJECT_VERSION}")
     target_link_libraries(${target} PRIVATE
         justcomp_core
         ${ARGN})
 endfunction()
 
-# ---------------------------------------------------------------- the plug-in (VST3 / AU / Standalone)
-set(JUSTCOMP_FORMATS VST3 LV2 Standalone)
+# ---------------------------------------------------------------- the plug-in (VST3, plus AU on macOS)
+set(JUSTCOMP_FORMATS VST3)
 if(APPLE)
     list(APPEND JUSTCOMP_FORMATS AU)
 endif()
 
 juce_add_plugin(justComp
-    COMPANY_NAME "justComp"
+    COMPANY_NAME "just"               # the family's name in DAWs, shared with justStem
     BUNDLE_ID "com.justcomp.justcomp"
-    PLUGIN_MANUFACTURER_CODE Jcmp
+    PLUGIN_MANUFACTURER_CODE Cvtl     # justStem's manufacturer code: one company, one code
     PLUGIN_CODE Jc01
     FORMATS ${JUSTCOMP_FORMATS}
     PRODUCT_NAME "justComp"
@@ -83,8 +86,8 @@ juce_add_plugin(justComp
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    NEEDS_CURL TRUE  # Linux: the once-a-day update check (JUCE sets JUCE_USE_CURL from this)
     VST3_CATEGORIES Fx Dynamics
-    LV2URI "urn:justcomp:justcomp"
     AU_MAIN_TYPE kAudioUnitType_Effect)
 
 target_sources(justComp PRIVATE ${JUSTCOMP_PLUGIN_SOURCES})
@@ -99,15 +102,11 @@ target_link_libraries(justComp PUBLIC
 if(APPLE)
     justcomp_package(justComp_VST3 INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/VST3")
     justcomp_package(justComp_AU INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/Components")
-    justcomp_package(justComp_LV2 INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/LV2")
 elseif(WIN32)
     justcomp_package(justComp_VST3)
-    justcomp_package(justComp_LV2)
 else()
     justcomp_package(justComp_VST3 INSTALL_DIR "$ENV{HOME}/.vst3")
-    justcomp_package(justComp_LV2 INSTALL_DIR "$ENV{HOME}/.lv2")
 endif()
-justcomp_package(justComp_Standalone)
 
 # ---------------------------------------------------------------- developer tests
 add_executable(justcomp_selftest tools/selftest.cpp)
@@ -123,7 +122,7 @@ if(NOT MSVC)
     target_compile_options(justcomp_features PRIVATE -Wall -Wextra)
 endif()
 
-juce_add_console_app(justcomp_uitest PRODUCT_NAME "justcomp_uitest")
+juce_add_console_app(justcomp_uitest PRODUCT_NAME "justcomp_uitest" NEEDS_CURL TRUE)
 target_sources(justcomp_uitest PRIVATE tools/uitest.cpp ${JUSTCOMP_PLUGIN_SOURCES})
 justcomp_juce_settings(justcomp_uitest PRIVATE juce::juce_audio_utils juce::juce_dsp)
 target_compile_definitions(justcomp_uitest PRIVATE

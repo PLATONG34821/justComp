@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 #include "ui/Theme.h"
 #include "ui/Widgets.h"
+#include "../io/UpdateCheck.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -39,6 +40,7 @@ private:
     juce::String learnButtonText() const;
     void showPage (Page);
     void showPresetMenu();
+    void chooseReference();
     justcomp::ui::Knob& addKnob (const char* id, const char* label, std::function<juce::String (float)> fmt, bool bipolar, Page page);
     justcomp::ui::Knob* knob (const juce::String& paramId) const;
     justcomp::ui::ChoiceMenu& addMenu (std::unique_ptr<justcomp::ui::ChoiceMenu>&, const char* id, const char* caption);
@@ -55,11 +57,19 @@ private:
 
     // Top bar
     justcomp::ui::PillButton presetButton;
+    justcomp::ui::PillButton undoButton { {}, justcomp::ui::icons::reset() };
+    justcomp::ui::PillButton redoButton { {}, justcomp::ui::icons::redo() };
+    justcomp::ui::PillButton abButton { "A" };
+    justcomp::ui::PillButton copyAbButton { "A>B" };
     justcomp::ui::PillButton learnButton { "Learn", justcomp::ui::icons::sparkle() };
     justcomp::ui::PillButton autoRideButton { "Auto-Ride", justcomp::ui::icons::pulse() };
     justcomp::ui::PillButton bypassButton { {}, justcomp::ui::icons::power() };
     std::unique_ptr<juce::ButtonParameterAttachment> autoRideAttachment, bypassAttachment;
-    std::unique_ptr<juce::FileChooser> presetChooser;
+    std::unique_ptr<juce::FileChooser> presetChooser, referenceChooser;
+    justcomp::ui::PillButton warningButton;  // shows the current problem; click applies its fix
+    justcomp::ui::PillButton updateButton;   // "justComp x.y is out" (when no warning is showing)
+    juce::SharedResourcePointer<justcomp::UpdateCheck> updates;
+    justCompProcessor::Warning warning;
 
     // Hero
     justcomp::ui::Gauge gauge;
@@ -75,9 +85,12 @@ private:
     std::vector<Page> knobPages;
     juce::StringArray knobIds;
 
-    std::unique_ptr<justcomp::ui::ChoiceMenu> styleMenu, modeMenu, stereoMenu, osMenu, listenMenu, profileMenu;
-    juce::ToggleButton autoMakeupToggle { "Auto Makeup" }, extScToggle { "Ext SC" }, softClipToggle { "Soft Clip" };
-    std::unique_ptr<juce::ButtonParameterAttachment> autoMakeupAttachment, extScAttachment, softClipAttachment;
+    justcomp::ui::PillButton matchButton { "Match Reference" };
+    std::unique_ptr<justcomp::ui::ChoiceMenu> styleMenu, modeMenu, stereoMenu, osMenu, osPhaseMenu, listenMenu, profileMenu;
+    juce::ToggleButton autoMakeupToggle { "Auto Makeup" }, feedbackToggle { "Feedback" },
+                       autoReleaseToggle { "Auto Release" }, extScToggle { "Ext SC" }, softClipToggle { "Soft Clip" };
+    std::unique_ptr<juce::ButtonParameterAttachment> autoMakeupAttachment, feedbackAttachment,
+                                                     autoReleaseAttachment, extScAttachment, softClipAttachment;
 
     justCompProcessor::Telemetry lastTel {};
     float peakHoldGrDb = 0.0f;
