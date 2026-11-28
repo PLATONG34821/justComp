@@ -34,7 +34,7 @@ public:
     static void dismiss (const juce::String& version);
     static bool wasDismissed (const juce::String& version);
 
-    /** True if `latest` (e.g. "v0.4.0") is a higher version than `current` (e.g. "0.3.0"). */
+    /** True if `latest` (e.g. "v0.0.2") is a higher version than `current` (e.g. "0.0.1"). */
     static bool isNewer (const juce::String& latest, const juce::String& current);
 
 private:

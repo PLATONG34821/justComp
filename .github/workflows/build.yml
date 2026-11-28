@@ -1,5 +1,5 @@
 # Builds and tests justComp on macOS, Windows and Linux, and uploads the plug-ins (adapted from justStem).
-# Pushing a v* tag (matching the CMake version, e.g. v0.3.0) also zips each plug-in format and the
+# Pushing a v* tag (matching the CMake version, e.g. v0.0.1) also zips each plug-in format and the
 # Standalone app, builds the macOS .pkg installer, and creates a draft GitHub release with SHA256SUMS.
 name: build
 

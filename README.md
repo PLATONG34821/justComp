@@ -85,7 +85,7 @@ Intel Macs aren't supported. Tried justComp in a DAW? Please share how it went i
   - **Zero-Latency 4-Band Spectral Taming:** Complementary TPT crossover dynamically tames poking resonances, sibilance, and mud without FFT latency or transient smear.
   - **True PDC Lookahead (`0–20 ms`)** + **Linear-Phase FIR or 0-Latency Minimum-Phase IIR Oversampling (`1x / 2x / 4x / 8x / 16x`)** + **1st-Order ADAA** on saturation and the `tanh` **Soft Clipper**.
   - **Stereo / M-S / Mid-Only / Side-Only Routing**, **Continuous Stereo Link (`0–100%`)**, **External Sidechain Bus**, and **Closed-Loop Real-Time ITU-R BS.1770-4 LUFS Loudness Matcher**.
-- **v0.3 Detector & Studio Workflow:**
+- **Detector & Studio Workflow:**
   - **5 Modes:** `Compress`, `Expand` (downward expander / gate), `Upward` (lifts quiet detail, noise-floor protected), `Inflate` (upward expansion: pushes peaks up for punch) and `Shape` (compresses above + lifts below threshold), with **Hold (0–500 ms)**, **Range (0–48 dB)** and **Floor** (noise floor Upward never lifts).
   - **Detector:** **RMS Mix** blends a 1–300 ms RMS window into the style's detector; **SC Gain** (±24 dB) trims the detector input.
   - **Sidechain EQ (5 bands):** HPF + LPF (12 / 24 / 48 dB/oct Butterworth), two bells (±18 dB, Q 0.3–8) and a high shelf, edited in the live **SC EQ spectrum view** (pre/post-EQ detector spectrum; drag nodes, wheel = Q / slope, double-click = off), plus **L/R, M/S, Mid Only, or Side Only** detection & processing.
