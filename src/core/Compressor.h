@@ -279,8 +279,9 @@ private:
     int lookWritePos = 0;
     int activeLookaheadSamplesBase = 0;
 
-    // Linear-phase 1x/2x/4x oversampler (main audio path + dry delay alignment)
-    StereoOversampler oversampler;
+    // 1x..16x oversampler (main audio path + dry delay alignment); scOversampler upsamples the external sidechain
+    // through matching filters so the detector sees it band-limited and time-aligned with the main path.
+    StereoOversampler oversampler, scOversampler;
     std::vector<float> dryAlignL, dryAlignR;
     int dryAlignMask = 0;
     int dryAlignWrite = 0;

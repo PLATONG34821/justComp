@@ -45,7 +45,8 @@ void Compressor::prepare (double sampleRate)
     lookDelayR.assign ((std::size_t) maxLookSamples, 0.0f);
     lookDelayMask = maxLookSamples - 1;
 
-    const int maxDryAlign = nextPow2 ((int) std::ceil (kMaxLookaheadSec * sr) + 128);
+    const int maxDryAlign = nextPow2 ((int) std::ceil (kMaxLookaheadSec * sr)
+                                      + StereoOversampler::latencySamples (StereoOversampler::kMaxOrder) + 1);
     dryAlignL.assign ((std::size_t) maxDryAlign, 0.0f);
     dryAlignR.assign ((std::size_t) maxDryAlign, 0.0f);
     dryAlignMask = maxDryAlign - 1;
@@ -80,6 +81,7 @@ void Compressor::reset()
     env[0].reset();
     env[1].reset();
     oversampler.reset();
+    scOversampler.reset();
     std::fill (lookDelayL.begin(), lookDelayL.end(), 0.0f);
     std::fill (lookDelayR.begin(), lookDelayR.end(), 0.0f);
     std::fill (dryAlignL.begin(), dryAlignL.end(), 0.0f);
@@ -162,6 +164,7 @@ void Compressor::setParams (const CompParams& p, bool snap)
         lastOsOrder = target.oversamplingOrder;
         lastMinPhaseOs = target.minPhaseOs;
         oversampler.reset();
+        scOversampler.reset();
     }
 
     if (snap)
@@ -863,14 +866,19 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
         {
             constexpr int maxF = StereoOversampler::kMaxFactor;
             const int factor = 1 << osOrder;
-            float upL[maxF], upR[maxF], outL[maxF], outR[maxF];
+            float upL[maxF], upR[maxF], outL[maxF], outR[maxF], scUpL[maxF], scUpR[maxF];
             oversampler.upsample (0, osOrder, inL, upL, minPh);
             oversampler.upsample (1, osOrder, inR, upR, minPh);
+            if (useExt)
+            {
+                scOversampler.upsample (0, osOrder, scBaseL, scUpL, minPh);
+                scOversampler.upsample (1, osOrder, scBaseR, scUpR, minPh);
+            }
             for (int k = 0; k < factor; ++k)
             {
                 float cL = 0.0f, cR = 0.0f, dDb = -100.0f, gDb = 0.0f;
                 processSingleSampleAtRate (upL[k], upR[k],
-                                           useExt ? scBaseL : upL[k], useExt ? scBaseR : upR[k],
+                                           useExt ? scUpL[k] : upL[k], useExt ? scUpR[k] : upR[k],
                                            osRate, cL, cR, dDb, gDb, scOutL, scOutR);
                 if (k == factor - 1) { rawCompL = cL; rawCompR = cR; }
                 applyStage (cL, cR, outL[k], outR[k]);

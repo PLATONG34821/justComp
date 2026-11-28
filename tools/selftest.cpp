@@ -237,6 +237,40 @@ int main()
                        + " LUFS) to input (" + std::to_string (inLufs) + " LUFS) despite "
                        + std::to_string (bm.gainReductionDb) + " dB GR");
         }
+
+        // Oversampled External Sidechain is upsampled like the main path: feeding the input itself
+        // as the ext key must match internal-sidechain output (same band-limited, time-aligned detector).
+        for (const bool minPh : { false, true })
+        {
+            const int n = sr / 2;
+            std::vector<float> src ((std::size_t) n);
+            unsigned rng = 12345u;
+            for (int i = 0; i < n; ++i)
+            {
+                rng = rng * 1664525u + 1013904223u;
+                const float noise = (float) (rng >> 8) / 8388608.0f - 1.0f;
+                src[(std::size_t) i] = ((i / 2205) % 2 == 0 ? 0.7f : 0.05f) * noise; // 50 ms HF-rich bursts
+            }
+            auto run = [&] (bool ext) {
+                Compressor c;
+                c.prepare (sr);
+                CompParams cp;
+                cp.thresholdDb = -24.0f; cp.ratio = 6.0f; cp.attackMs = 0.3f; cp.releaseMs = 60.0f;
+                cp.style = CompStyle::Vca; cp.autoLufsMatch = false; cp.oversamplingOrder = 2;
+                cp.minPhaseOs = minPh; cp.extSidechain = ext;
+                c.setParams (cp, true);
+                std::vector<float> l = src, r = src;
+                c.process (l.data(), r.data(), (std::size_t) n, ext ? src.data() : nullptr, ext ? src.data() : nullptr);
+                return l;
+            };
+            const auto internal = run (false), external = run (true);
+            float maxDiff = 0.0f;
+            for (int i = 0; i < n; ++i)
+                maxDiff = std::max (maxDiff, std::fabs (internal[(std::size_t) i] - external[(std::size_t) i]));
+            check (maxDiff < 1.0e-5f, std::string ("4x ") + (minPh ? "Minimum-Phase" : "Linear-Phase")
+                                          + " Ext Sidechain keyed by the input matches internal sidechain (max diff "
+                                          + std::to_string (maxDiff) + ")");
+        }
     }
 
     std::printf ("3. Option A — v0.2 AI Smart Learn (Styles, Lookahead, Stereo Link & Smart Ducking)\n");

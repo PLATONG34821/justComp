@@ -147,7 +147,7 @@ int main (int argc, char** argv)
     snapshot (*editor, outDir.getChildFile ("1b-output-page.png"));
     auto* osMenu = findMenu (*editor, "oversampling");
     check (osMenu != nullptr && osMenu->isVisible(), "Oversampling menu shown on the Output page");
-    const std::pair<int, int> osLat[] { { 1, 15 }, { 2, 23 }, { 3, 27 }, { 4, 29 }, { 0, 0 } };
+    const std::pair<int, int> osLat[] { { 1, 63 }, { 2, 71 }, { 3, 75 }, { 4, 77 }, { 0, 0 } };
     for (auto [choice, lat] : osLat)
     {
         osMenu->select (choice);
