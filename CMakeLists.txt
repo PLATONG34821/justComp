@@ -81,14 +81,14 @@ juce_add_plugin(justComp
     FORMATS ${JUSTCOMP_FORMATS}
     PRODUCT_NAME "justComp"
     IS_SYNTH FALSE
-    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     NEEDS_CURL TRUE  # Linux: the once-a-day update check (JUCE sets JUCE_USE_CURL from this)
     VST3_CATEGORIES Fx Dynamics
-    AU_MAIN_TYPE kAudioUnitType_Effect)
+    AU_MAIN_TYPE kAudioUnitType_MusicEffect)
 
 target_sources(justComp PRIVATE ${JUSTCOMP_PLUGIN_SOURCES})
 justcomp_juce_settings(justComp PUBLIC juce::juce_audio_utils juce::juce_dsp)

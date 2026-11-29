@@ -9,7 +9,8 @@
 //       Classifies every row of `split` (default "test") with the model compiled into this build and prints
 //       accuracy and a confusion matrix.
 //   justcomp_features extract-slakh <slakh2100_flac_redux> <metadata_root> <out.csv>
-//       Same for Slakh2100 instrument stems (Guitar, Keys, Synth, Strings, Horns, plus more Drums / Bass), labelled
+//       Same for Slakh2100 instrument stems (Guitar, Keys, Synth, Strings, Horns, Organ, Pad, Woodwinds, plus more
+//       Drums / Bass), labelled
 //       from each track's metadata.yaml; at most 6 windows of each length per stem.
 //   justcomp_features learn-check <musdb18hq_root>
 //       Smart Learn on the first 15 s of each stem, then checks how close the rest of the song comes to the compression
@@ -20,7 +21,8 @@
 //       compressed section to section and (b) how even the output level stays, both relative to Auto-Ride off.
 //       The best set is checked on the test songs and written to src/core/RideWeights.h.
 //
-// Labels: 0 Vocal, 1 Drums, 2 Bass, 3 Bus (= full mixture), 4 Guitar, 5 Keys, 6 Synth, 7 Strings, 8 Horns (Slakh2100).
+// Labels: 0 Vocal, 1 Drums, 2 Bass, 3 Bus (= full mixture), 4 Guitar, 5 Keys, 6 Synth (leads), 7 Strings, 8 Horns (brass),
+//         9 Organ, 10 Pad, 11 Woodwinds (Slakh2100).
 // MUSDB18-HQ's "other" stem has no matching class and is skipped.
 #include "../src/core/AiEngine.h"
 #include "../src/core/Analyzer.h"
@@ -236,7 +238,8 @@ int eval (const fs::path& csv, const std::string& wantSplit)
         if (pred == label) { ++correct; ++w[0]; }
     }
 
-    const char* names[kNumProfiles] { "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns" };
+    const char* names[kNumProfiles] { "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns",
+                                      "Organ", "Pad", "Wind" };
     if (unlabelledTotal > 0)
     {
         std::printf ("unlabelled rows ('%s'): %d, predicted as:\n", wantSplit.c_str(), unlabelledTotal);
@@ -594,10 +597,13 @@ int slakhLabel (const std::string& instClass)
     if (instClass == "Drums") return 1;
     if (instClass == "Bass") return 2;
     if (instClass == "Guitar") return 4;
-    if (instClass == "Piano" || instClass == "Organ" || instClass == "Chromatic Percussion") return 5;
-    if (instClass == "Synth Lead" || instClass == "Synth Pad") return 6;
+    if (instClass == "Piano" || instClass == "Chromatic Percussion") return 5;
+    if (instClass == "Synth Lead") return 6;
     if (instClass == "Strings" || instClass == "Strings (continued)") return 7;
-    if (instClass == "Brass" || instClass == "Reed" || instClass == "Pipe") return 8;
+    if (instClass == "Brass") return 8;
+    if (instClass == "Organ") return 9;
+    if (instClass == "Synth Pad") return 10;
+    if (instClass == "Reed" || instClass == "Pipe") return 11;
     return -1; // sound effects, ethnic, percussive: no profile
 }
 

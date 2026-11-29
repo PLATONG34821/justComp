@@ -21,6 +21,9 @@ juce::Colour Palette::forProfile (SourceProfile p)
         case SourceProfile::Synth:   return juce::Colour (0xff7fd1c6); // teal
         case SourceProfile::Strings: return juce::Colour (0xffd9b38a); // tan
         case SourceProfile::Horns:   return juce::Colour (0xffe0c070); // brass
+        case SourceProfile::Organ:     return juce::Colour (0xffc98ab5); // plum
+        case SourceProfile::Pad:       return juce::Colour (0xff8aa6d9); // periwinkle
+        case SourceProfile::Woodwinds: return juce::Colour (0xffc9c98a); // reed
     }
     return dim;
 }

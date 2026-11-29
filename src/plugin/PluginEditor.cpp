@@ -24,7 +24,7 @@ const juce::String& dot()
     return s;
 }
 
-juce::String ms (float v)       { return juce::String (v, v < 10.0f ? 1 : 0) + " ms"; }
+juce::String ms (float v)       { return juce::String (v, v < 1.0f ? 2 : v < 10.0f ? 1 : 0) + " ms"; }
 juce::String db1 (float v)      { return juce::String (v, 1) + " dB"; }
 juce::String signedDb (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; }
 juce::String hz (float v)       { return v >= 1000.0f ? juce::String (v / 1000.0f, 1) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz"; }
@@ -40,6 +40,10 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     // ---- Top bar
     setupPill (presetButton, "Presets", "Factory presets, your presets, and Save Preset...", {});
     presetButton.onClick = [this] { showPresetMenu(); };
+    setupPill (prevPresetButton, "Prev Preset", "Previous preset", {});
+    prevPresetButton.onClick = [this] { proc.stepPreset (-1); refreshControls(); };
+    setupPill (nextPresetButton, "Next Preset", "Next preset", {});
+    nextPresetButton.onClick = [this] { proc.stepPreset (1); refreshControls(); };
 
     setupPill (undoButton, "Undo", "Undo last parameter or Smart Learn change", {});
     undoButton.onClick = [this] { proc.undo(); refreshControls(); };
@@ -67,6 +71,9 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     setupPill (autoRideButton, "Auto-Ride", "Live Auto-Ride: keeps adapting threshold, attack, release and HPF to the music",
                Palette::accentTo);
     autoRideAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("auto_ride"), autoRideButton, apvts.undoManager);
+    setupPill (deltaButton, "Delta Listen", "Audition only the gain difference applied by the compressor", Palette::accentTo);
+    deltaButton.setClickingTogglesState (false);
+    deltaButton.onClick = [this] { toggleListenMode (ListenMode::Delta); };
     setupPill (bypassButton, "Bypass", "Bypass (click-free, phase-aligned)", Palette::warn);
     bypassAttachment = std::make_unique<juce::ButtonParameterAttachment> (*apvts.getParameter ("bypass"), bypassButton, apvts.undoManager);
 
@@ -95,13 +102,14 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     // ---- Hero
     addAndMakeVisible (gauge);
     addAndMakeVisible (visualizer);
+    addAndMakeVisible (meterStrip);
     visualizer.onNodeEdit = [this] (const juce::String& id, float plain, int phase) {
         auto* param = proc.parameters().getParameter (id);
         if (param == nullptr)
             return;
         if (phase == 0)
         {
-            proc.getUndoManager().beginNewTransaction ("Sidechain EQ");
+            proc.getUndoManager().beginNewTransaction ("Visual Edit");
             param->beginChangeGesture();
         }
         else if (phase == 1)
@@ -115,12 +123,12 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     };
     visualizer.onClick = [this] {
         showCurveOnMain = ! showCurveOnMain;
-        showPage (page);
+        setVisualizerMode (showCurveOnMain ? DynamicsVisualizer::Mode::Curve : DynamicsVisualizer::Mode::Scope);
     };
 
     // ---- Page tabs (navigation, not settings)
-    static const char* pageNames[5] { "Main", "Dynamics", "Sidechain", "Output", "AI" };
-    for (int i = 0; i < 5; ++i)
+    static const char* pageNames[kNumPages] { "Main", "Dynamics", "Spectral", "Sidechain", "Color", "Output", "AI" };
+    for (int i = 0; i < kNumPages; ++i)
     {
         auto t = std::make_unique<TabButton> (pageNames[i]);
         t->setName (juce::String ("page ") + pageNames[i]);
@@ -129,27 +137,65 @@ justCompEditor::justCompEditor (justCompProcessor& p)
         pageTabs[(size_t) i] = std::move (t);
     }
 
+    // ---- Display mode pill + GR scale + quick SC listen
+    static const char* viewNames[3] { "Scope", "Curve", "EQ" };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto v = std::make_unique<TabButton> (viewNames[i]);
+        v->setName (juce::String ("view ") + viewNames[i]);
+        v->onClick = [this, i] { setVisualizerMode ((DynamicsVisualizer::Mode) i); };
+        addAndMakeVisible (*v);
+        viewTabs[(size_t) i] = std::move (v);
+    }
+    setupPill (grScaleButton, "GR Scale", "Cycle gain-reduction meter range: +/-6, +/-18, +/-36 dB", {});
+    grScaleButton.onClick = [this] {
+        grScaleIndex = (grScaleIndex + 1) % 3;
+        const float sc = currentGrScaleDb();
+        grScaleButton.setButtonText (juce::String::fromUTF8 ("\xc2\xb1") + juce::String ((int) sc) + " dB");
+        visualizer.setGrScaleDb (sc);
+        meterStrip.setGrScaleDb (sc);
+    };
+    setupPill (scListenButton, "SC Listen", "Audition the filtered detector / sidechain signal", Palette::accentTo);
+    scListenButton.setClickingTogglesState (false);
+    scListenButton.onClick = [this] { toggleListenMode (ListenMode::Sidechain); };
+
     // ---- MAIN
     addKnob ("threshold", "Threshold", db1, false, Page::Main);
-    addKnob ("ratio",     "Ratio",     [] (float v) { return juce::String (v, 1) + ":1"; }, false, Page::Main);
+    addKnob ("ratio",     "Ratio",     [] (float v) { return v >= 99.5f ? juce::String::fromUTF8 ("\xe2\x88\x9e:1") : juce::String (v, 1) + ":1"; }, false, Page::Main);
     addKnob ("attack",    "Attack",    ms, false, Page::Main);
     addKnob ("release",   "Release",   [] (float v) { return juce::String (juce::roundToInt (v)) + " ms"; }, false, Page::Main);
+    addKnob ("knee",      "Knee",      db1, false, Page::Main);
     addKnob ("makeup",    "Makeup",    signedDb, true, Page::Main);
     addKnob ("mix",       "Mix",       pct, false, Page::Main);
-    addMenu (styleMenu, "style", "Style").setTooltip ("Clean (transparent), VCA (punchy), Opto (smooth), FET (aggressive)");
+    addMenu (styleMenu, "style", "Style").setTooltip ("Clean, VCA (console), Opto (T4B LDR), FET (1176), Mastering (bit-pure crest release), "
+                                                      "Punch (S-curve transient), Vari-Mu (ratio rises with level, slow tube bloom)");
+    setupToggle (autoReleaseToggle, "auto_release", "Program-dependent dual Peak/RMS release: fast after transients, smooth after sustained notes", autoReleaseAttachment);
     setupToggle (feedbackToggle, "feedback", "True feedback detector: routes compressed output back into detector like classic hardware", feedbackAttachment);
     setupToggle (autoMakeupToggle, "auto_makeup", "Keeps output loudness matched to the input (BS.1770)", autoMakeupAttachment);
 
     // ---- DYNAMICS
-    addKnob ("knee",       "Knee",       db1, false, Page::Dynamics);
     addKnob ("hold",       "Hold",       [] (float v) { return v < 0.5f ? juce::String ("Off") : juce::String (juce::roundToInt (v)) + " ms"; }, false, Page::Dynamics);
     addKnob ("range",      "Range",      [] (float v) { return v >= 47.95f ? juce::String::fromUTF8 ("\xe2\x88\x9e") : db1 (v); }, false, Page::Dynamics);
     addKnob ("floor",      "Floor",      [] (float v) { return juce::String (v, 0) + " dB"; }, false, Page::Dynamics);
     addKnob ("rms_mix",    "RMS Mix",    [] (float v) { return v < 0.5f ? juce::String ("Peak") : pct (v); }, false, Page::Dynamics);
     addKnob ("rms_length", "RMS Length", ms, false, Page::Dynamics);
-    addKnob ("spectral",   "Spectral",   [] (float v) { return v < 0.5f ? juce::String ("Off") : pct (v); }, false, Page::Dynamics);
+    auto autoMs = [] (float v) { return v < 0.5f ? juce::String ("Auto") : juce::String (juce::roundToInt (v)) + " ms"; };
+    addKnob ("peak_release", "Peak Rel",  autoMs, false, Page::Dynamics)
+        .setTooltip ("Fast release used after transients (Mastering style and Auto Release). Auto = from Release");
+    addKnob ("rms_release",  "RMS Rel",   autoMs, false, Page::Dynamics)
+        .setTooltip ("Slow release used on sustained material (Mastering style and Auto Release). Auto = from Release");
+    addKnob ("crest",        "Crest",     db1, false, Page::Dynamics)
+        .setTooltip ("Crest factor above which the fast Peak release takes over from the slow RMS release");
     addMenu (modeMenu, "mode", "Mode").setTooltip ("Compress, Expand (gate), Upward (lift quiet parts), Inflate (push peaks), Shape (both ways)");
-    setupToggle (autoReleaseToggle, "auto_release", "Program-dependent dual Peak/RMS release: fast after transients, smooth after sustained notes", autoReleaseAttachment);
+
+    // ---- SPECTRAL
+    addKnob ("spectral",    "Spectral",    [] (float v) { return v < 0.5f ? juce::String ("Off") : pct (v); }, false, Page::Spectral);
+    addKnob ("spec_low",    "Low",         [] (float v) { return v <= 20.5f ? juce::String ("Full") : hz (v); }, false, Page::Spectral);
+    addKnob ("spec_high",   "High",        [] (float v) { return v >= 19500.0f ? juce::String ("Full") : hz (v); }, false, Page::Spectral);
+    addKnob ("spec_tilt",   "Tilt",        [] (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB/oct"; }, true, Page::Spectral)
+        .setTooltip ("Bias the detector: + treats the highs harder, - the lows");
+    addKnob ("spec_select", "Selectivity", pct, false, Page::Spectral)
+        .setTooltip ("Low = broad, gentle taming; high = only narrow resonances, with narrow cuts");
 
     // ---- SIDECHAIN
     addKnob ("sc_gain",      "SC Gain",   signedDb, true, Page::Sidechain);
@@ -159,20 +205,33 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     addKnob ("sc_bell_gain", "Bell Gain", [] (float v) { return std::fabs (v) < 0.05f ? juce::String ("Off") : signedDb (v); }, true, Page::Sidechain);
     addKnob ("stereo_link",  "Link",      [] (float v) { return juce::roundToInt (v) == 0 ? juce::String ("Dual") : pct (v); }, false, Page::Sidechain);
     addMenu (stereoMenu, "stereo_mode", "Stereo").setTooltip ("Left/Right, Mid/Side, Mid Only (sides untouched), or Side Only (mid untouched)");
-    setupToggle (extScToggle, "ext_sc", "Drive the detector from the DAW's sidechain input", extScAttachment);
+    setupToggle (extScToggle, "ext_sc", "Drive the detector from the DAW's sidechain input (enables spectral ducking when Spectral > 0%)", extScAttachment);
+    setupToggle (midiScToggle, "midi_sc", "Drive the detector from incoming MIDI Note On/Off triggers", midiScAttachment);
+    addMenu (syncMenu, "sync_rate", "Sync").setTooltip ("Pump in time with the host: triggers the detector on every note division");
+    addKnob ("sync_phase",   "Sync Phase", pct, false, Page::Sidechain).setTooltip ("Where in each division the tempo-sync trigger lands");
+
+    // ---- COLOR
+    addKnob ("drive",        "Drive",     [] (float v) { return v < 0.05f ? juce::String ("Off") : db1 (v); }, false, Page::Color)
+        .setTooltip ("Saturation drive; quiet audio stays at unity, louder parts pick up harmonics");
+    addKnob ("clip_ceiling", "Ceiling",   db1, false, Page::Color);
+    addMenu (characterMenu, "character", "Character").setTooltip ("Tube (2nd harmonic), Diode (hard, rich), Tape (smooth odd), Transformer (lows only)");
+    addMenu (drivePosMenu, "drive_pos", "Drive").setTooltip ("Post: color after the compressor; Pre: drive into it");
+    setupToggle (tpCeilingToggle, "tp_ceiling", "With Soft Clip: holds inter-sample (true) peaks at the ceiling too (adds 22 samples latency)",
+                 tpCeilingAttachment);
 
     // ---- OUTPUT
-    addKnob ("input_gain",  "Input",     signedDb, true, Page::Output);
-    addKnob ("output_gain", "Output",    signedDb, true, Page::Output);
-    addKnob ("lookahead",   "Lookahead", [] (float v) { return v <= 0.05f ? juce::String ("Off") : ms (v); }, false, Page::Output);
+    addKnob ("input_gain",   "Input",     signedDb, true, Page::Output);
+    addKnob ("output_gain",  "Output",    signedDb, true, Page::Output);
+    addKnob ("lookahead",    "Lookahead", [] (float v) { return std::fabs (v) <= 0.05f ? juce::String ("Off") : (v > 0.0f ? "+" : "") + ms (v); }, true, Page::Output);
     addMenu (osMenu, "oversampling", "Oversampling").setTooltip ("Higher = less aliasing from saturation and clipping, more CPU");
     addMenu (osPhaseMenu, "os_phase", "Phase").setTooltip ("Linear (phase-pure for parallel Mix) or Minimum (0-sample latency, zero pre-ringing)");
     addMenu (listenMenu, "listen", "Listen").setTooltip ("Output, Delta (only what the processor changes) or SC (the detector signal)");
-    setupToggle (softClipToggle, "soft_clip", "Anti-aliased soft clipper (-0.1 dBFS ceiling)", softClipAttachment);
+    setupToggle (softClipToggle, "soft_clip", "Anti-aliased soft clipper with adjustable ceiling", softClipAttachment);
 
     // ---- AI
     addKnob ("intensity", "Intensity", pct, false, Page::Ai);
     addMenu (profileMenu, "profile", "Source").setTooltip ("What Smart Learn should assume it is hearing (Auto detects it)");
+    addMenu (goalMenu, "ai_goal", "Goal").setTooltip ("Balanced, Transparent (Mastering), Punchy, Warm (Opto/FET), or Glue");
     setupPill (matchButton, "Match Reference", "Pick a song you like: after Learn, justComp sets the compression so your track "
                                                 "gets the same loud-to-quiet spread", {});
     matchButton.setVisible (false);
@@ -183,7 +242,7 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     showPage (Page::Main);
     refreshControls();
     timerCallback();
-    startTimerHz (30);
+    startTimerHz (60);
 }
 
 justCompEditor::~justCompEditor()
@@ -261,33 +320,67 @@ juce::String justCompEditor::learnButtonText() const
     return ! proc.isLearning() ? "Learn" : proc.canFinishLearn() ? "Finish" : "Cancel";
 }
 
+float justCompEditor::currentGrScaleDb() const
+{
+    static constexpr float scales[3] { 6.0f, 18.0f, 36.0f };
+    return scales[grScaleIndex % 3];
+}
+
+void justCompEditor::toggleListenMode (ListenMode targetMode)
+{
+    if (auto* p = proc.parameters().getParameter ("listen"))
+    {
+        const int cur = juce::roundToInt (proc.parameters().getRawParameterValue ("listen")->load());
+        const int next = (cur == (int) targetMode) ? (int) ListenMode::Output : (int) targetMode;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) next));
+        p->endChangeGesture();
+        refreshControls();
+    }
+}
+
+void justCompEditor::setVisualizerMode (DynamicsVisualizer::Mode m)
+{
+    visualizer.setMode (m);
+    for (int i = 0; i < 3; ++i)
+        viewTabs[(size_t) i]->setToggleState ((int) m == i, juce::dontSendNotification);
+}
+
 // ------------------------------------------------------------------------------------------- pages
 void justCompEditor::showPage (Page pg)
 {
     page = pg;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < kNumPages; ++i)
         pageTabs[(size_t) i]->setToggleState ((int) pg == i, juce::dontSendNotification);
 
     for (int i = 0; i < knobs.size(); ++i)
         knobs[i]->setVisible (knobPages[(size_t) i] == pg);
 
     styleMenu->setVisible (pg == Page::Main);
+    autoReleaseToggle.setVisible (pg == Page::Main);
     feedbackToggle.setVisible (pg == Page::Main);
     autoMakeupToggle.setVisible (pg == Page::Main);
     modeMenu->setVisible (pg == Page::Dynamics);
-    autoReleaseToggle.setVisible (pg == Page::Dynamics);
     stereoMenu->setVisible (pg == Page::Sidechain);
     extScToggle.setVisible (pg == Page::Sidechain);
+    midiScToggle.setVisible (pg == Page::Sidechain);
+    syncMenu->setVisible (pg == Page::Sidechain);
     osMenu->setVisible (pg == Page::Output);
     osPhaseMenu->setVisible (pg == Page::Output);
     listenMenu->setVisible (pg == Page::Output);
-    softClipToggle.setVisible (pg == Page::Output);
+    characterMenu->setVisible (pg == Page::Color);
+    drivePosMenu->setVisible (pg == Page::Color);
+    softClipToggle.setVisible (pg == Page::Color);
+    tpCeilingToggle.setVisible (pg == Page::Color);
     profileMenu->setVisible (pg == Page::Ai);
+    goalMenu->setVisible (pg == Page::Ai);
     matchButton.setVisible (pg == Page::Ai);
 
-    // The display follows the page; elsewhere a click on it flips Scope / Curve.
+    // The display follows the page; users can also override via the top-right Scope/Curve/EQ selector.
     using M = DynamicsVisualizer::Mode;
-    visualizer.setMode (pg == Page::Dynamics ? M::Curve : pg == Page::Sidechain ? M::Spectrum : (showCurveOnMain ? M::Curve : M::Scope));
+    setVisualizerMode (pg == Page::Dynamics ? M::Curve
+                       : (pg == Page::Sidechain || pg == Page::Spectral) ? M::Spectrum
+                       : (showCurveOnMain ? M::Curve : M::Scope));
     resized();
     repaint();
 }
@@ -295,7 +388,23 @@ void justCompEditor::showPage (Page pg)
 void justCompEditor::showPresetMenu()
 {
     juce::PopupMenu menu;
-    menu.addSectionHeader ("Factory");
+    juce::PopupMenu factorySub;
+    juce::String lastCat;
+    for (int i = 0; i < proc.getNumPrograms(); ++i)
+    {
+        const auto cat = justCompProcessor::presetCategory (i);
+        if (cat != lastCat)
+        {
+            if (lastCat.isNotEmpty()) factorySub.addSeparator();
+            factorySub.addSectionHeader (cat);
+            lastCat = cat;
+        }
+        factorySub.addItem (1 + i, proc.getProgramName (i), true, proc.getProgramName (i) == proc.presetName());
+    }
+    menu.addSubMenu ("Factory Presets", factorySub);
+
+    menu.addSeparator();
+    menu.addSectionHeader ("Quick Load");
     for (int i = 0; i < proc.getNumPrograms(); ++i)
         menu.addItem (1 + i, proc.getProgramName (i), true, proc.getProgramName (i) == proc.presetName());
 
@@ -354,36 +463,45 @@ void justCompEditor::resized()
 {
     auto r = getLocalBounds().reduced (margin, 0).withTrimmedTop (12).withTrimmedBottom (16);
 
-    // Top bar: preset (left) | wordmark (centre) | Learn, Auto-Ride, Bypass (right)
+    // Top bar: < [Presets] > Undo Redo A/B A>B  |  wordmark (centre)  |  Learn, Auto-Ride, Delta, Bypass
     auto top = r.removeFromTop (40);
     topRow = top;
     wordmarkArea = juce::Rectangle<int> (wordmarkWidth() + 4, top.getHeight()).withCentre ({ getWidth() / 2, top.getCentreY() });
     bypassButton.setBounds (top.removeFromRight (40).withSizeKeepingCentre (40, 40));
-    top.removeFromRight (8);
-    const int rideW = autoRideButton.idealWidth (40);
+    top.removeFromRight (6);
+    deltaButton.setBounds (top.removeFromRight (34).withSizeKeepingCentre (34, 34));
+    top.removeFromRight (6);
+    const int rideW = autoRideButton.idealWidth (38);
     autoRideButton.setBounds (top.removeFromRight (rideW).withSizeKeepingCentre (rideW, 40));
-    top.removeFromRight (8);
-    const int learnW = std::max (100, learnButton.idealWidth (40));
+    top.removeFromRight (6);
+    const int learnW = std::max (94, learnButton.idealWidth (38));
     learnButton.setBounds (top.removeFromRight (learnW).withSizeKeepingCentre (learnW, 40));
 
-    const int leftAvail = wordmarkArea.getX() - top.getX() - 12;
-    constexpr int utilH = 34;
-    const int presetW = juce::jlimit (106, std::max (106, leftAvail - 186), presetButton.idealWidth (40));
-    presetButton.setBounds (top.removeFromLeft (presetW).withSizeKeepingCentre (presetW, 40));
-    top.removeFromLeft (8);
-    undoButton.setBounds (top.removeFromLeft (utilH).withSizeKeepingCentre (utilH, utilH));
-    top.removeFromLeft (4);
-    redoButton.setBounds (top.removeFromLeft (utilH).withSizeKeepingCentre (utilH, utilH));
+    const int leftAvail = wordmarkArea.getX() - top.getX() - 10;
+    constexpr int utilH = 32, stepW = 24;
+    const int utilsTotal = stepW * 2 + 4 + utilH * 2 + 4 + 36 + 4 + 46 + 10;
+    const int presetW = juce::jlimit (84, std::max (84, leftAvail - utilsTotal), presetButton.idealWidth (36));
+    prevPresetButton.setBounds (top.removeFromLeft (stepW).withSizeKeepingCentre (stepW, utilH));
+    top.removeFromLeft (2);
+    presetButton.setBounds (top.removeFromLeft (presetW).withSizeKeepingCentre (presetW, 38));
+    top.removeFromLeft (2);
+    nextPresetButton.setBounds (top.removeFromLeft (stepW).withSizeKeepingCentre (stepW, utilH));
     top.removeFromLeft (6);
-    abButton.setBounds (top.removeFromLeft (40).withSizeKeepingCentre (40, utilH));
-    top.removeFromLeft (4);
-    copyAbButton.setBounds (top.removeFromLeft (52).withSizeKeepingCentre (52, utilH));
+    undoButton.setBounds (top.removeFromLeft (utilH).withSizeKeepingCentre (utilH, utilH));
+    top.removeFromLeft (3);
+    redoButton.setBounds (top.removeFromLeft (utilH).withSizeKeepingCentre (utilH, utilH));
+    top.removeFromLeft (5);
+    abButton.setBounds (top.removeFromLeft (36).withSizeKeepingCentre (36, utilH));
+    top.removeFromLeft (3);
+    copyAbButton.setBounds (top.removeFromLeft (46).withSizeKeepingCentre (46, utilH));
 
-    // Hero: ring gauge | readout strip over the display
+    // Hero: ring gauge | readout strip + display (center) | always-visible stereo meter strip (right)
     r.removeFromTop (16);
     auto hero = r.removeFromTop (heroH);
-    gauge.setBounds (hero.removeFromLeft (heroH));
-    hero.removeFromLeft (24);
+    gauge.setBounds (hero.removeFromLeft (208).withSizeKeepingCentre (208, 208));
+    hero.removeFromLeft (18);
+    meterStrip.setBounds (hero.removeFromRight (84));
+    hero.removeFromRight (12);
     readoutArea = hero.removeFromTop (22);
     if (warningButton.isVisible())
         warningButton.setBounds (readoutArea.removeFromRight (std::min (readoutArea.getWidth() / 2 + 60, warningButton.idealWidth (22))));
@@ -392,14 +510,26 @@ void justCompEditor::resized()
     hero.removeFromTop (8);
     visualizer.setBounds (hero);
 
-    // Page tabs
+    // Page tabs (left) | Display view selector + GR scale + quick SC listen (right)
     r.removeFromTop (18);
-    tabsBox = r.removeFromTop (30).removeFromLeft (480);
+    auto tabRow = r.removeFromTop (30);
+    tabsBox = tabRow.removeFromLeft (532);
     {
         auto t = tabsBox;
-        const int w = t.getWidth() / 5;
-        for (int i = 0; i < 5; ++i)
-            pageTabs[(size_t) i]->setBounds (i == 4 ? t : t.removeFromLeft (w));
+        const int w = t.getWidth() / kNumPages;
+        for (int i = 0; i < kNumPages; ++i)
+            pageTabs[(size_t) i]->setBounds (i == kNumPages - 1 ? t : t.removeFromLeft (w));
+    }
+    scListenButton.setBounds (tabRow.removeFromRight (34).withSizeKeepingCentre (34, 28));
+    tabRow.removeFromRight (4);
+    grScaleButton.setBounds (tabRow.removeFromRight (58).withSizeKeepingCentre (58, 28));
+    tabRow.removeFromRight (6);
+    viewTabsBox = tabRow.removeFromRight (std::max (150, tabRow.getWidth() - 8));
+    {
+        auto v = viewTabsBox;
+        const int w = v.getWidth() / 3;
+        for (int i = 0; i < 3; ++i)
+            viewTabs[(size_t) i]->setBounds (i == 2 ? v : v.removeFromLeft (w));
     }
     r.removeFromTop (14);
 
@@ -412,16 +542,41 @@ void justCompEditor::resized()
     auto left = [&header] (juce::Component& c, int w) { c.setBounds (header.removeFromLeft (w)); header.removeFromLeft (8); };
     auto right = [&header] (juce::ToggleButton& t) {
         t.setBounds (header.removeFromRight (DashboardLookAndFeel::toggleWidth (t)));
-        header.removeFromRight (24);
+        header.removeFromRight (20);
     };
     switch (page)
     {
-        case Page::Main:      left (*styleMenu, styleMenu->idealWidth()); right (autoMakeupToggle); right (feedbackToggle); break;
-        case Page::Dynamics:  left (*modeMenu, modeMenu->idealWidth()); right (autoReleaseToggle); break;
-        case Page::Sidechain: left (*stereoMenu, stereoMenu->idealWidth()); right (extScToggle); break;
-        case Page::Output:    left (*osMenu, osMenu->idealWidth()); left (*osPhaseMenu, osPhaseMenu->idealWidth()); left (*listenMenu, listenMenu->idealWidth()); right (softClipToggle); break;
+        case Page::Main:
+            left (*styleMenu, styleMenu->idealWidth());
+            right (autoMakeupToggle);
+            right (autoReleaseToggle);
+            right (feedbackToggle);
+            break;
+        case Page::Dynamics:
+            left (*modeMenu, modeMenu->idealWidth());
+            break;
+        case Page::Spectral:
+            break;
+        case Page::Sidechain:
+            left (*stereoMenu, stereoMenu->idealWidth());
+            left (*syncMenu, syncMenu->idealWidth());
+            right (extScToggle);
+            right (midiScToggle);
+            break;
+        case Page::Color:
+            left (*characterMenu, characterMenu->idealWidth());
+            left (*drivePosMenu, drivePosMenu->idealWidth());
+            right (tpCeilingToggle);
+            right (softClipToggle);
+            break;
+        case Page::Output:
+            left (*osMenu, osMenu->idealWidth());
+            left (*osPhaseMenu, osPhaseMenu->idealWidth());
+            left (*listenMenu, listenMenu->idealWidth());
+            break;
         case Page::Ai:
             left (*profileMenu, profileMenu->idealWidth());
+            left (*goalMenu, goalMenu->idealWidth());
             matchButton.setBounds (header.removeFromRight (matchButton.idealWidth (30)));
             break;
     }
@@ -432,7 +587,7 @@ void justCompEditor::resized()
         if (knobPages[(size_t) i] == page)
             ++pageKnobCount;
     const int cols = std::max (6, pageKnobCount);
-    const int gap = cols > 6 ? 12 : 16;
+    const int gap = cols > 6 ? 10 : 16;
     const int knobW = (knobRow.getWidth() - gap * (cols - 1)) / cols;
     for (int i = 0; i < knobs.size(); ++i)
         if (knobPages[(size_t) i] == page)
@@ -459,6 +614,11 @@ void justCompEditor::refreshControls()
     abButton.setButtonText (slotB ? "B" : "A");
     abButton.setToggleState (slotB, juce::dontSendNotification);
     copyAbButton.setButtonText (slotB ? "B>A" : "A>B");
+
+    const int listenIdx = juce::roundToInt (proc.parameters().getRawParameterValue ("listen")->load());
+    deltaButton.setToggleState (listenIdx == (int) ListenMode::Delta, juce::dontSendNotification);
+    scListenButton.setToggleState (listenIdx == (int) ListenMode::Sidechain, juce::dontSendNotification);
+
     resized();
     repaint();
 }
@@ -468,14 +628,18 @@ void justCompEditor::timerCallback()
     lastTel = proc.getTelemetry();
     undoButton.setEnabled (proc.canUndo());
     redoButton.setEnabled (proc.canRedo());
+    const int listenIdx = (int) lastTel.baseParams.listen;
+    deltaButton.setToggleState (listenIdx == (int) ListenMode::Delta, juce::dontSendNotification);
+    scListenButton.setToggleState (listenIdx == (int) ListenMode::Sidechain, juce::dontSendNotification);
     if (learnButton.getButtonText() != learnButtonText() || presetButton.getButtonText() != proc.presetName())
         refreshControls();
 
-    // Gauge: learn progress, bypass, or gain change with a short peak hold
-    if (lastTel.gainReductionDb >= peakHoldGrDb) { peakHoldGrDb = lastTel.gainReductionDb; peakHoldFrames = 35; }
+    // Gauge: learn progress, bypass, or gain change with a short peak hold (60 Hz)
+    if (lastTel.gainReductionDb >= peakHoldGrDb) { peakHoldGrDb = lastTel.gainReductionDb; peakHoldFrames = 70; }
     else if (peakHoldFrames > 0) --peakHoldFrames;
-    else peakHoldGrDb = std::max (0.0f, peakHoldGrDb * 0.92f - 0.05f);
+    else peakHoldGrDb = std::max (0.0f, peakHoldGrDb * 0.96f - 0.025f);
 
+    const float grMax = currentGrScaleDb();
     const bool rideOn = proc.parameters().getRawParameterValue ("auto_ride")->load() > 0.5f && ! lastTel.baseParams.bypass;
     const auto& eff = lastTel.effectiveParams;
     Gauge::State gs;
@@ -501,18 +665,21 @@ void justCompEditor::timerCallback()
                    : eff.listen == ListenMode::Sidechain ? "LISTEN" + dot() + "SC"
                    : eff.mode == CompMode::Compress ? juce::String ("GAIN REDUCTION")
                    : juce::String (modeName (eff.mode)).toUpperCase() + (boost ? " LIFT" : " CUT");
-        gs.fraction = juce::jlimit (0.0, 1.0, (double) lastTel.gainReductionDb / 18.0);
-        gs.peakFraction = peakHoldGrDb > 0.25f ? juce::jlimit (0.0, 1.0, (double) peakHoldGrDb / 18.0) : -1.0;
+        gs.fraction = juce::jlimit (0.0, 1.0, (double) lastTel.gainReductionDb / (double) grMax);
+        gs.peakFraction = peakHoldGrDb > 0.25f ? juce::jlimit (0.0, 1.0, (double) peakHoldGrDb / (double) grMax) : -1.0;
         gs.autoRideGlow = rideOn && lastTel.ride.active;
-        gs.warnTint = lastTel.gainReductionDb > 11.5f;
+        gs.warnTint = lastTel.gainReductionDb > grMax * 0.65f;
         gs.value = lastTel.gainReductionDb > 0.05f ? (boost ? "+" : "-") + juce::String (lastTel.gainReductionDb, 1) : "0.0";
-        gs.unit = juce::String (eff.ratio, 1) + ":1" + dot() + styleName (eff.style);
+        const juce::String ratioTxt = eff.ratio >= 99.5f ? juce::String::fromUTF8 ("\xe2\x88\x9e:1")
+                                                         : juce::String (eff.ratio, 1) + ":1";
+        gs.unit = ratioTxt + dot() + styleName (eff.style);
     }
     gauge.set (gs);
 
     std::array<justCompProcessor::ScopePoint, justCompProcessor::kScopePoints> hist {};
     proc.copyScopeHistory (hist);
     visualizer.update (lastTel, hist, rideOn);
+    meterStrip.update (lastTel);
     if (visualizer.getMode() == DynamicsVisualizer::Mode::Spectrum)
     {
         proc.copySidechainHistory (scHistory);
@@ -523,8 +690,8 @@ void justCompEditor::timerCallback()
     knob ("threshold")->setEffectiveValue (eff.thresholdDb, rideOn);
     knob ("attack")->setEffectiveValue (eff.attackMs, rideOn);
     knob ("release")->setEffectiveValue (eff.releaseMs, rideOn);
-    knob ("sc_hpf")->setEffectiveValue (eff.scHpfHz, rideOn);
     knob ("ratio")->setEffectiveValue (eff.ratio, rideOn);
+    if (auto* hp = knob ("sc_hpf")) hp->setEffectiveValue (eff.scHpfHz, rideOn);
 
     const auto w = proc.currentWarning (lastTel);
     if (w.text != warning.text)
@@ -574,6 +741,7 @@ void justCompEditor::paint (juce::Graphics& g)
         g.drawRoundedRectangle (pill, pill.getHeight() * 0.5f, 1.0f);
     };
     pillBox (tabsBox);
+    pillBox (viewTabsBox);
 
     // The page card (same translucent card + hairline as the display)
     {
@@ -586,31 +754,47 @@ void justCompEditor::paint (juce::Graphics& g)
         g.drawHorizontalLine (cardDividerY, card.getX() + 1.0f, card.getRight() - 1.0f);
     }
 
-    // Readout strip: INPUT / OUTPUT loudness, latency
+    // Readout strip: INPUT / OUTPUT LUFS, True Peak, latency
     {
         auto a = readoutArea;
-        const bool hasSignal = lastTel.inputLufs > -68.0f;
+        const bool hasSignal = lastTel.inputLufs > -68.0f || lastTel.outputLufs > -68.0f;
         auto item = [&] (const juce::String& caption, const juce::String& value) {
-            g.setFont (capsFont (10.0f));
+            g.setFont (capsFont (9.5f));
             g.setColour (Palette::dim);
-            const int cw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption)) + 10;
+            const int cw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (9.5f), caption)) + 7;
             g.drawText (caption, a.removeFromLeft (cw), juce::Justification::centredLeft, false);
-            g.setFont (font (Weight::Regular, 14.0f));
+            g.setFont (font (Weight::Regular, 13.0f));
             g.setColour (hasSignal ? Palette::text : Palette::faint);
-            const int vw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font (Weight::Regular, 14.0f), value)) + 28;
+            const int vw = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font (Weight::Regular, 13.0f), value)) + 16;
             g.drawText (value, a.removeFromLeft (vw), juce::Justification::centredLeft, false);
         };
-        item (lastTel.effectiveParams.extSidechain ? "SIDECHAIN" : "INPUT", hasSignal ? juce::String (lastTel.inputLufs, 1) + " LUFS" : "--");
-        item ("OUTPUT", hasSignal ? juce::String (lastTel.outputLufsEst, 1) + " LUFS" : "--");
+        const juce::String inCaption = lastTel.tempoSync ? "SYNC"
+                                     : lastTel.effectiveParams.midiSidechain ? "MIDI"
+                                     : lastTel.effectiveParams.extSidechain ? "SC" : "IN";
+        item (inCaption, lastTel.inputLufs > -68.0f ? juce::String (lastTel.inputLufs, 1) + " LUFS" : "--");
+        item ("OUT", lastTel.outputLufs > -68.0f ? juce::String (lastTel.outputLufs, 1) + " LUFS" : "--");
         if (lastTel.effectiveParams.autoLufsMatch && hasSignal)
             item ("AUTO", signedDb (lastTel.autoLufsTrimDb));
-        g.setFont (capsFont (10.0f));
+        g.setFont (capsFont (9.5f));
         g.setColour (Palette::faint);
         if (! warningButton.isVisible() && ! updateButton.isVisible())
-            g.drawText ("LATENCY " + juce::String (lastTel.latencySamples), readoutArea, juce::Justification::centredRight, false);
+            g.drawText ("LAT " + juce::String (lastTel.latencySamples), readoutArea, juce::Justification::centredRight, false);
     }
 
-    // AI page: what Smart Learn found
+    // AI page: what Smart Learn found (+ Dynamics Spectral Ducking indicator)
+    if (page == Page::Spectral)
+    {
+        auto h = cardArea.reduced (28, 0).removeFromTop (44);
+        g.setFont (capsFont (10.0f));
+        g.setColour (Palette::dim);
+        g.drawText ("16-band dynamic EQ" + dot() + "0 samples latency", h, juce::Justification::centredLeft, false);
+        if (lastTel.effectiveParams.extSidechain && ! lastTel.effectiveParams.midiSidechain && lastTel.effectiveParams.spectral > 0.01f)
+        {
+            g.setColour (Palette::accentTo);
+            g.drawText ("SPECTRAL DUCK ACTIVE", h, juce::Justification::centredRight, false);
+        }
+    }
+
     if (page == Page::Ai)
     {
         auto a = aiStatusArea;

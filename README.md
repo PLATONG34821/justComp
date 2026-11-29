@@ -14,19 +14,23 @@ are listed under **just**.
 
 ## Features
 
-- **Smart Learn:** listens to 15 seconds of audio (pauses don't count; **Finish** early after 3 seconds), identifies the source, sets up the compressor, verifies the result on your audio, and explains its choices
+- **Smart Learn:** listens to 15 seconds of audio (pauses don't count; **Finish** early after 3 seconds), identifies the source (12 kinds, from vocals and drums to organ, pads and woodwinds), sets up the compressor, verifies the result on your audio, and explains its choices
 - **Auto-Ride:** keeps adjusting threshold, attack, release, ratio and the sidechain high-pass as the song changes, freezing on silence
 - **Match Reference:** pick an audio file (WAV, AIFF, FLAC, MP3 or Ogg) and match its loud-to-quiet spread on your learned track
 - **Warnings:** flags clipping, heavy squashing and bass pumping above the display, each with a one-click fix
-- **5 modes & 4 styles:** Compress, Expand (gate), Upward, Inflate and Shape; Clean, VCA, Opto and FET characters, with optional Feedback detection, Auto-Release and 4-band spectral taming
-- **Sidechain & routing:** 5-band sidechain EQ (HPF, LPF, two bells and a high shelf) with a live spectrum, external sidechain (with Smart Ducking when learned), L/R, M/S, Mid Only or Side Only processing, and 0–100% stereo link
-- **Output & workflow:** ±24 dB Input and Output trims, up to 20 ms lookahead, 1x–16x oversampling (Linear or zero-latency Minimum phase), soft clipper, automatic LUFS loudness matching, Output / Delta / Sidechain listen, Undo / Redo, A/B compare, and 13 factory presets plus your own
+- **5 modes & 7 styles:** Compress, Expand (gate), Upward, Inflate and Shape; Clean, VCA, Opto, FET, Mastering, Punch and Vari-Mu characters, with optional Feedback detection, Auto-Release and tunable Peak / RMS release and crest
+- **Spectral:** 16-band zero-latency dynamic EQ that tames resonances (or ducks only the frequencies a sidechain key occupies), with Low / High range, Tilt and Selectivity, and its live band cuts drawn on the spectrum
+- **Color:** Drive stage (Tube, Diode, Tape or Transformer) before or after the compressor, soft clipper, and a true-peak ceiling that keeps inter-sample peaks under the ceiling
+- **Sidechain & routing:** 5-band sidechain EQ (HPF, LPF, two bells and a high shelf) with a live spectrum, external sidechain (with Smart Ducking when learned), MIDI note trigger, host tempo-synced pumping (1/1 to 1/16, triplets, phase), L/R, M/S, Mid Only or Side Only processing, 0–100% stereo link, and mono to 7.1.2 surround (the LFE stays out of the linked detector)
+- **Output & workflow:** ±24 dB Input and Output trims, −20 to +20 ms lookahead, 1x–16x oversampling (Linear or zero-latency Minimum phase), automatic LUFS loudness matching, Output / Delta / Sidechain listen, Undo / Redo, A/B compare, and 22 factory presets plus your own
 
 | Learning | AI | Auto-Ride |
 |:---:|:---:|:---:|
 | <img src="docs/screenshots/2-learning.png" width="260" alt="Smart Learn listening to 15 seconds of audio"> | <img src="docs/screenshots/9-ai-page.png" width="260" alt="AI page showing source, intensity, explanation and Match Reference"> | <img src="docs/screenshots/4-autoride-scope.png" width="260" alt="Main page with Auto-Ride riding threshold and timing"> |
 | **Dynamics** | **Sidechain** | **Output** |
-| <img src="docs/screenshots/8-shape-curve.png" width="260" alt="Dynamics page showing the Shape transfer curve"> | <img src="docs/screenshots/7-sidechain-eq.png" width="260" alt="Sidechain EQ with the live detector spectrum"> | <img src="docs/screenshots/1b-output-page.png" width="260" alt="Output page with oversampling, phase, listen, soft clip and lookahead"> |
+| <img src="docs/screenshots/8-shape-curve.png" width="260" alt="Dynamics page showing the Shape transfer curve"> | <img src="docs/screenshots/7-sidechain-eq.png" width="260" alt="Sidechain EQ with the live detector spectrum"> | <img src="docs/screenshots/1b-output-page.png" width="260" alt="Output page with oversampling, phase, listen, trims and lookahead"> |
+| **Spectral** | **Color** | **Release** |
+| <img src="docs/screenshots/10-spectral-page.png" width="260" alt="Spectral page with the live band cuts drawn on the spectrum"> | <img src="docs/screenshots/11-color-page.png" width="260" alt="Color page with drive, character, soft clip and true-peak ceiling"> | <img src="docs/screenshots/12-dynamics-page.png" width="260" alt="Dynamics page with hold, range, floor, RMS and Peak / RMS release"> |
 
 ## Install
 

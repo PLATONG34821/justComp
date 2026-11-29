@@ -28,7 +28,7 @@ Every push is built and tested on macOS, Windows and Linux by GitHub Actions
 ```sh
 ./build/justcomp_selftest
 ./build/justcomp_uitest_artefacts/Release/justcomp_uitest docs/screenshots
-auval -v aufx Jc01 Cvtl
+auval -v aumf Jc01 Cvtl
 pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio/Plug-Ins/VST3/justComp.vst3
 ```
 
@@ -88,8 +88,8 @@ again to re-test or match a reference after reopening a project).
 ## Under the hood
 
 - **Smart Learn:** listens to 15 s of active audio (> −58 dBFS; pauses don't count, **Finish** early
-  after 3 s) via a lock-free SPSC FIFO, classifies the source across 9 profiles (`Vocal`, `Drums`,
-  `Bass`, `Bus`, `Guitar`, `Keys`, `Synth`, `Strings`, `Horns`), and sets 21 DSP parameters
+  after 3 s) via a lock-free SPSC FIFO, classifies the source across 12 profiles (`Vocal`, `Drums`,
+  `Bass`, `Bus`, `Guitar`, `Keys`, `Synth`, `Strings`, `Horns`, `Organ`, `Pad`, `Woodwinds`), and sets 21 DSP parameters
   (Threshold, Ratio, Attack, Release, Auto-Release, Feedback, Spectral, Knee, Hold, Range, RMS Mix &
   Length, Sidechain HPF + Slope, Sidechain LPF, Sidechain High Shelf, Style, Lookahead, Stereo Link,
   Soft Clip and Oversampling) while resetting leftover preset bands. Switches to **Smart Ducking**
@@ -101,17 +101,25 @@ again to re-test or match a reference after reopening a project).
   2.5 s phrase window when unlearned) on the background thread, smoothly riding threshold, attack,
   release, ratio and sidechain HPF while freezing on silence.
 - **DSP engine:**
-  - 4 character topologies (`Clean`, `VCA`, `Opto` dual-stage LDR + 2nd-order warmth, `FET` fast
-    grab) with switchable Feed-Forward / Feedback detection and program-dependent Auto-Release.
+  - 7 character topologies (`Clean`, `VCA`, `Opto` 3-stage LDR + 2nd-order warmth, `FET` fast grab,
+    `Mastering` bit-pure crest-switched release, `Punch` S-curve onset, `Vari-Mu` level-dependent
+    ratio) with switchable Feed-Forward / Feedback detection, program-dependent Auto-Release, and
+    tunable Peak / RMS release stages and crest threshold.
   - 5 modes (`Compress`, `Expand`, `Upward` with noise `Floor`, `Inflate`, `Shape`), `Hold`
-    (0–500 ms), `Range` (0–48 dB), peak/RMS detector blend (`RMS Mix` + `RMS Length` 1–300 ms), and
-    zero-latency 4-band TPT spectral taming.
-  - 5-band sidechain EQ (HPF/LPF 12/24/48 dB/oct, two bells ±18 dB Q 0.3–8, high shelf) with live
-    pre/post-EQ spectrum; L/R, M/S, Mid Only and Side Only routing; 0–100% stereo link; external
-    sidechain bus.
-  - 0–20 ms PDC lookahead; 1x–16x Linear-Phase FIR or 0-latency Minimum-Phase IIR oversampling;
-    1st-order ADAA on saturation and the `tanh` soft clipper (−0.1 dBFS ceiling); closed-loop
-    ITU-R BS.1770-4 LUFS loudness matching; Output / Delta / Sidechain listen.
+    (0–500 ms), `Range` (0–48 dB), peak/RMS detector blend (`RMS Mix` + `RMS Length` 1–300 ms).
+  - 16-band zero-latency 64-bit TPT SVF spectral taming / external spectral ducking (keyed through the
+    sidechain EQ) with Low / High range, Tilt and Selectivity.
+  - 5-band 64-bit SVF sidechain EQ (HPF/LPF 12/24/48 dB/oct, two bells ±18 dB Q 0.3–8, high shelf)
+    with live pre/post-EQ spectrum; L/R, M/S, Mid Only and Side Only routing; 0–100% stereo link;
+    external sidechain, MIDI note trigger (bypasses the SC EQ) and host tempo-synced trigger.
+  - −20 to +20 ms lookahead (positive = PDC, negative = sidechain delay); 1x–16x Linear-Phase FIR
+    (127-tap first stage) or 0-latency Minimum-Phase IIR oversampling; residual 1st-order ADAA on
+    saturation, Drive and the `tanh` soft clipper (bit-transparent below the knee, so it also runs at
+    Mix < 100%); Drive stage (Tube, Diode, Tape, Transformer; pre or post); true-peak ceiling limiter
+    (4x 16-tap sinc detector, 22 samples lookahead); closed-loop ITU-R BS.1770-4 LUFS loudness
+    matching; Output / Delta / Sidechain listen.
+  - Mono to 7.1.2 surround with the same oversampling, spectral, auto-LUFS and true-peak paths; the
+    LFE is detected on its own and excluded from the linked detector and loudness.
 
 ## Training the Smart Learn model
 
@@ -123,11 +131,12 @@ Learn runs inside the plug-in, and scored on held-out test songs:
 cmake --build build --target justcomp_features
 ./build/justcomp_features extract data/musdb18hq data/features.csv              # stems -> Smart Learn features
 ./build/justcomp_features eval data/features.csv test                           # score the built-in model
-python3 scripts/train_model.py --data data/features.csv data/slakh_features.csv # retrain -> src/core/ModelWeights.h
+python3 scripts/train_model.py --data data/features.csv data/slakh_features.csv # retrain -> src/core/ModelWeights.h (~10 min)
 ```
 
 The other instruments come from [Slakh2100](https://zenodo.org/records/4599666) (Manilow et al.,
-2019, CC BY 4.0): 17,918 rendered guitar, keys, synth, strings, horns, drums and bass stems,
+2019, CC BY 4.0): 17,918 rendered guitar, keys (piano, mallets), organ, synth lead, synth pad, strings,
+brass, woodwind, drums and bass stems,
 labelled from each track's `metadata.yaml` (`data/slakh/fetch.sh` downloads the 104 GB archive,
 `fetch_meta.sh` the labels; FLAC is decoded with macOS `afconvert`):
 
@@ -137,21 +146,32 @@ labelled from each track's `metadata.yaml` (`data/slakh/fetch.sh` downloads the 
 ./build/justcomp_features eval data/musdb_other.csv test
 ```
 
+Feature files extracted before Organ, Pad and Woodwinds became their own sources (when they were part of Keys,
+Synth and Horns) can be relabelled from the metadata without decoding the audio again:
+
+```sh
+python3 scripts/relabel_slakh.py data/slakh/meta data/slakh_features.csv data/slakh_features12.csv
+```
+
 The detector uses 26 features per window: 14 for level, punch and coarse spectrum, plus 12 for tone
 (the share of each of 8 octave bands, spectral flux, zero-crossing rate and spread, and level wobble
 around a 250 ms average):
 
-| Held-out test songs | 14 features | 26 features |
-|---|---|---|
-| All 9 sources, both datasets | 80.4 % | **88.8 %** |
-| MUSDB18-HQ (real recordings: vocals, drums, bass, mix) | 88.3 % | **92.1 %** |
-| Real vocals recognised as Vocal | 85 % | **96 %** |
-| Slakh2100 (rendered instruments) | 75.2 % | **86.7 %** |
-| Real "other" stems mistaken for a voice | 15.7 % | **5.7 %** |
+| Held-out test songs | 9 sources, 14 features | 9 sources, 26 features | **12 sources (shipped)** |
+|---|---|---|---|
+| All sources, both datasets | 80.4 % | 88.8 % | **87.6 %** |
+| MUSDB18-HQ (real recordings: vocals, drums, bass, mix) | 88.3 % | 92.1 % | **89.9 %** |
+| Real vocals recognised as Vocal | 85 % | 96 % | **93 %** |
+| Slakh2100 (rendered instruments) | 75.2 % | 86.7 % | **86.1 %** |
+| Real "other" stems mistaken for a voice | 15.7 % | 5.7 % | **6.5 %** |
+
+Splitting Organ from Keys, Pad from Synth and Woodwinds from Horns costs about a point overall (88.1 % with
+those pairs merged back) for settings that suit each: Organ is recognised 81 % of the time, Pad 72 %,
+Woodwinds 87 %.
 
 Slakh's stems are rendered from MIDI, dry and in mono; training randomises stereo width and level so
 neither gives the dataset away. On MUSDB's unlabelled "other" stems (real guitars, keys and synths,
-often mixed together) it answers a single instrument 37 % of the time and Bus 54 %. `data/` is
+often mixed together) it answers a single instrument 47 % of the time and Bus 47 %. `data/` is
 git-ignored: audio is never committed, only the trained weights. The settings predictor learns
 hand-written engineering rules (`rule_targets()` in `scripts/train_model.py`) evaluated on real
 measured features.
