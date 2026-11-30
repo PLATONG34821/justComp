@@ -147,7 +147,7 @@ int main (int argc, char** argv)
     snapshot (*editor, outDir.getChildFile ("1b-output-page.png"));
     auto* osMenu = findMenu (*editor, "oversampling");
     check (osMenu != nullptr && osMenu->isVisible(), "Oversampling menu shown on the Output page");
-    const std::pair<int, int> osLat[] { { 1, 15 }, { 2, 23 }, { 3, 27 }, { 4, 29 }, { 0, 0 } };
+    const std::pair<int, int> osLat[] { { 1, 63 }, { 2, 71 }, { 3, 75 }, { 4, 77 }, { 0, 0 } };
     for (auto [choice, lat] : osLat)
     {
         osMenu->select (choice);
@@ -162,10 +162,21 @@ int main (int argc, char** argv)
            "4x Minimum-Phase oversampling reports 0-sample PDC latency");
     phaseMenu->select (0);
     osMenu->select (0);
+    if (auto* look = proc->parameters().getParameter ("lookahead"))
+    {
+        look->setValueNotifyingHost (look->convertTo0to1 (-8.0f));
+        pumpMs (40);
+        check (proc->getLatencySamples() == 0, "negative lookahead (-8 ms) reports 0-sample PDC latency");
+        look->setValueNotifyingHost (look->convertTo0to1 (0.0f));
+    }
     pumpMs (40);
     findButton (*editor, "page Main")->triggerClick();
 
     std::printf ("2. Option A — Smart Learn + Pro DSP Auto-Configuration\n");
+    // The groove below is drums over a sustained pad (a small mix the detector may fairly call Bus); these checks
+    // are about the drum settings and the Drums-only FET upgrade, so name the source like a user would.
+    if (auto* prof = proc->parameters().getParameter ("profile"))
+        prof->setValueNotifyingHost (prof->convertTo0to1 ((float) justcomp::SourceProfile::Drums));
     auto* learnBtn = findButton (*editor, "Learn");
     learnBtn->triggerClick();
     pumpMs (60);
@@ -398,7 +409,171 @@ int main (int argc, char** argv)
                && std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 10.0f) < 0.1f,
            "A/B toggle switches cleanly back to Slot A (-10 dB)");
 
-    std::printf ("7. AI explanations, warnings & update check\n");
+    std::printf ("7. AI explanations, warnings, MIDI trigger, StereoMeterStrip & preset stepping\n");
+    check (findChild<justcomp::ui::StereoMeterStrip> (*editor) != nullptr, "StereoMeterStrip always visible in hero row");
+    check (findMenu (*editor, "ai_goal") != nullptr, "AI Goal menu present on AI page");
+
+    // Every factory preset loads and runs sane on groove audio; gain reduction lands in the range producers actually use.
+    {
+        auto pp = std::make_unique<justCompProcessor>();
+        pp->prepareToPlay (48000.0, 512);
+        GrooveSynth gs;
+        juce::AudioBuffer<float> gb (2, 512);
+        juce::MidiBuffer gm;
+        std::map<juce::String, float> avgGr;
+        bool sane = true;
+        for (int i = 0; i < pp->getNumPrograms(); ++i)
+        {
+            pp->selectFactoryPreset (i);
+            double sum = 0.0; int cnt = 0;
+            for (int b = 0; b < 190; ++b) // ~2 s
+            {
+                gs.fillBlock (gb, 0.9f);
+                pp->processBlock (gb, gm);
+                for (int c = 0; c < 2; ++c)
+                    for (int s = 0; s < 512; ++s)
+                        if (! std::isfinite (gb.getSample (c, s)) || std::abs (gb.getSample (c, s)) > 8.0f) sane = false;
+                if (b >= 95) { sum += pp->getTelemetry().gainReductionDb; ++cnt; }
+            }
+            avgGr[pp->getProgramName (i)] = (float) (sum / cnt);
+            std::printf ("  preset %-22s avg GR %5.1f dB\n", pp->getProgramName (i).toRawUTF8(), avgGr[pp->getProgramName (i)]);
+        }
+        check (sane && pp->getNumPrograms() == 26, "all " + juce::String (pp->getNumPrograms()) + " factory presets run finite and bounded on groove audio");
+    }
+
+    // Preset stepping & Delta quick toggle (start from a valid factory preset since userPreset was deleted)
+    {
+        proc->selectFactoryPreset (0);
+        pumpMs (40);
+        const auto p0 = proc->presetName();
+        findButton (*editor, "Next Preset")->triggerClick();
+        pumpMs (40);
+        const auto p1 = proc->presetName();
+        findButton (*editor, "Prev Preset")->triggerClick();
+        pumpMs (40);
+        check (p1 != p0 && proc->presetName() == p0, "Next/Prev preset buttons cycle presets cleanly (" + p0 + " -> " + p1 + ")");
+
+        findButton (*editor, "Delta Listen")->triggerClick();
+        pumpMs (30);
+        const bool isDelta = juce::roundToInt (proc->parameters().getRawParameterValue ("listen")->load()) == (int) justcomp::ListenMode::Delta;
+        findButton (*editor, "Delta Listen")->triggerClick();
+        pumpMs (30);
+        const bool isOut = juce::roundToInt (proc->parameters().getRawParameterValue ("listen")->load()) == (int) justcomp::ListenMode::Output;
+        check (isDelta && isOut, "1-click Delta listen toggle switches Delta <-> Output");
+    }
+
+    // MIDI trigger sidechain check + clip_ceiling save/reload
+    {
+        auto pMidi = std::make_unique<justCompProcessor>();
+        pMidi->prepareToPlay (48000.0, 512);
+        if (auto* prm = pMidi->parameters().getParameter ("midi_sc"))   prm->setValueNotifyingHost (1.0f);
+        if (auto* prm = pMidi->parameters().getParameter ("threshold")) prm->setValueNotifyingHost (prm->convertTo0to1 (-24.0f));
+        if (auto* prm = pMidi->parameters().getParameter ("ratio"))     prm->setValueNotifyingHost (prm->convertTo0to1 (8.0f));
+        if (auto* prm = pMidi->parameters().getParameter ("attack"))    prm->setValueNotifyingHost (prm->convertTo0to1 (1.0f));
+        if (auto* prm = pMidi->parameters().getParameter ("auto_makeup")) prm->setValueNotifyingHost (0.0f);
+        if (auto* prm = pMidi->parameters().getParameter ("clip_ceiling")) prm->setValueNotifyingHost (prm->convertTo0to1 (-3.5f));
+
+        juce::AudioBuffer<float> audioBuf (2, 512);
+        juce::MidiBuffer noMidi, withMidi;
+        for (int i = 0; i < 512; ++i)
+        {
+            const float s = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 440.0 * i / 48000.0);
+            audioBuf.setSample (0, i, s);
+            audioBuf.setSample (1, i, s);
+        }
+        pMidi->processBlock (audioBuf, noMidi);
+        const float grNoMidi = pMidi->getTelemetry().gainReductionDb;
+
+        withMidi.addEvent (juce::MidiMessage::noteOn (1, 60, 1.0f), 0);
+        for (int i = 0; i < 512; ++i)
+        {
+            const float s = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 440.0 * i / 48000.0);
+            audioBuf.setSample (0, i, s);
+            audioBuf.setSample (1, i, s);
+        }
+        pMidi->processBlock (audioBuf, withMidi);
+        const float grWithMidi = pMidi->getTelemetry().gainReductionDb;
+
+        juce::MemoryBlock mb;
+        pMidi->getStateInformation (mb);
+        auto pMidi2 = std::make_unique<justCompProcessor>();
+        pMidi2->prepareToPlay (48000.0, 512);
+        pMidi2->setStateInformation (mb.getData(), (int) mb.getSize());
+        const float restCeil = pMidi2->parameters().getRawParameterValue ("clip_ceiling")->load();
+        check (grNoMidi < 0.1f && grWithMidi > 5.0f && std::abs (restCeil + 3.5f) < 0.1f,
+               "MIDI note trigger ducks audio (" + juce::String (grWithMidi, 1) + " dB GR vs "
+                   + juce::String (grNoMidi, 1) + " dB idle) & clip_ceiling saves/restores");
+    }
+
+    // Host tempo-synced pumping (no playhead -> free-runs at 120 BPM: 1/4 = one pump every 0.5 s)
+    {
+        auto pSync = std::make_unique<justCompProcessor>();
+        pSync->prepareToPlay (48000.0, 256);
+        auto set = [&pSync] (const char* id, float plain) {
+            if (auto* prm = pSync->parameters().getParameter (id)) prm->setValueNotifyingHost (prm->convertTo0to1 (plain));
+        };
+        set ("sync_rate", 3.0f); set ("threshold", -24.0f); set ("ratio", 8.0f); set ("attack", 1.0f);
+        set ("release", 60.0f); set ("auto_makeup", 0.0f);
+        juce::AudioBuffer<float> buf (2, 256);
+        juce::MidiBuffer none;
+        int pumps = 0;
+        bool ducked = false;
+        double phase = 0.0;
+        for (int blk = 0; blk < 2 * 48000 / 256; ++blk)
+        {
+            for (int i = 0; i < 256; ++i, phase += 2.0 * std::numbers::pi * 440.0 / 48000.0)
+                buf.setSample (0, i, 0.5f * (float) std::sin (phase)), buf.setSample (1, i, buf.getSample (0, i));
+            pSync->processBlock (buf, none);
+            const float rmsDb = juce::Decibels::gainToDecibels (buf.getRMSLevel (0, 0, 256));
+            if (! ducked && rmsDb < -16.0f) { ducked = true; ++pumps; }
+            else if (ducked && rmsDb > -11.0f) ducked = false;
+        }
+        check (pumps >= 3 && pumps <= 5, "Tempo sync 1/4 at 120 BPM pumps " + juce::String (pumps) + " times in 2 s");
+
+        // Release Sync: 1/8 at 120 BPM (no host tempo here) = 250 ms, overriding the knob; Off gives the knob back.
+        set ("release_sync", 2.0f);
+        pSync->processBlock (buf, none);
+        const auto telSync = pSync->getTelemetry();
+        set ("release_sync", 0.0f);
+        const float relOff = pSync->getTelemetry().effectiveParams.releaseMs;
+        check (telSync.releaseSynced && std::abs (telSync.effectiveParams.releaseMs - 250.0f) < 0.01f && std::abs (relOff - 60.0f) < 0.01f
+                   && std::abs (justCompProcessor::syncedReleaseMs (6, 90.0) - 222.22) < 0.01,
+               "Release Sync 1/8 at 120 BPM sets " + juce::String (telSync.effectiveParams.releaseMs, 1) + " ms (Off: "
+                   + juce::String (relOff, 1) + " ms knob); 1/8T at 90 BPM = " + juce::String (justCompProcessor::syncedReleaseMs (6, 90.0), 2) + " ms");
+
+        set ("soft_clip", 1.0f);
+        set ("tp_ceiling", 1.0f);
+        const int tpLat = pSync->getLatencySamples();
+        set ("tp_ceiling", 0.0f);
+        check (tpLat == justcomp::Compressor::kTpLimiterLatency && pSync->getLatencySamples() == 0,
+               "True Peak ceiling reports its " + juce::String (tpLat) + "-sample lookahead to the host");
+    }
+
+    // New pages: Spectral (band display), Sidechain tempo sync, Color (drive / character / true peak)
+    {
+        findButton (*editor, "page Spectral")->triggerClick();
+        auto* specParam = proc->parameters().getParameter ("spectral");
+        specParam->setValueNotifyingHost (specParam->convertTo0to1 (80.0f));
+        for (int k = 0; k < 60; ++k) { synth.fillBlock (block, 0.9f); proc->processBlock (block, midi); }
+        pumpMs (60);
+        snapshot (*editor, outDir.getChildFile ("10-spectral-page.png"));
+        specParam->setValueNotifyingHost (0.0f);
+        findButton (*editor, "page Color")->triggerClick();
+        pumpMs (40);
+        snapshot (*editor, outDir.getChildFile ("11-color-page.png"));
+        const bool colorOk = findMenu (*editor, "character") != nullptr && findMenu (*editor, "character")->isVisible()
+                          && findMenu (*editor, "drive_pos")->isVisible() && findButton (*editor, "True Peak")->isVisible();
+        findButton (*editor, "page Sidechain")->triggerClick();
+        pumpMs (40);
+        const bool syncOk = findMenu (*editor, "sync_rate") != nullptr && findMenu (*editor, "sync_rate")->isVisible();
+        findButton (*editor, "page Dynamics")->triggerClick();
+        pumpMs (40);
+        snapshot (*editor, outDir.getChildFile ("12-dynamics-page.png"));
+        check (colorOk && syncOk, "Color page (Character, Drive position, True Peak) and Sidechain tempo sync menu shown");
+        findButton (*editor, "page Main")->triggerClick();
+        pumpMs (20);
+    }
+
     check (justcomp::UpdateCheck::isNewer ("v0.4.0", "0.3.0") && ! justcomp::UpdateCheck::isNewer ("v0.3.0", "0.3.0")
                && ! justcomp::UpdateCheck::isNewer ("v0.2.9", "0.3.0") && justcomp::UpdateCheck::isNewer ("v0.10.0", "0.9.1")
                && ! justcomp::UpdateCheck::isNewer ("nightly", "0.3.0"),

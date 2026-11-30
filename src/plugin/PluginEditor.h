@@ -15,10 +15,12 @@
     big light numbers, segmented bars, pill tabs) in a layout of its own:
       top bar   Preset name (menu) | "justComp" | Learn, Auto-Ride, Bypass
       hero      Gain-reduction ring (left) | IN / OUT readout + display that follows the page (right)
-      pages     MAIN       six big controls + Style + Auto Makeup
-                DYNAMICS   mode, knee, hold, range, floor, RMS          (display: transfer curve)
-                SIDECHAIN  ext SC, L/R | M/S, gain, filters, link       (display: SC EQ spectrum)
-                OUTPUT     oversampling, soft clip, listen, lookahead
+      pages     MAIN       the big controls + Style + Auto Makeup
+                DYNAMICS   mode, hold, range, floor, RMS, peak/RMS release, crest   (display: transfer curve)
+                SPECTRAL   amount, low/high bounds, tilt, selectivity    (display: spectrum + live band cuts)
+                SIDECHAIN  ext SC, MIDI, tempo sync, L/R | M/S, gain, filters, link (display: SC EQ spectrum)
+                COLOR      drive, character, pre/post, soft clip, true-peak ceiling
+                OUTPUT     oversampling, listen, input / output trims, lookahead
                 AI         source profile, intensity, last Smart Learn result */
 class justCompEditor final : public juce::AudioProcessorEditor,
                              private juce::ChangeListener,
@@ -32,13 +34,17 @@ public:
     void resized() override;
 
 private:
-    enum class Page { Main, Dynamics, Sidechain, Output, Ai };
+    enum class Page { Main, Dynamics, Spectral, Sidechain, Color, Output, Ai };
+    static constexpr int kNumPages = 7;
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refreshControls(); }
     void timerCallback() override;
     void refreshControls();
     juce::String learnButtonText() const;
     void showPage (Page);
+    void setVisualizerMode (justcomp::ui::DynamicsVisualizer::Mode);
+    float currentGrScaleDb() const;
+    void toggleListenMode (justcomp::ListenMode targetMode);
     void showPresetMenu();
     void chooseReference();
     justcomp::ui::Knob& addKnob (const char* id, const char* label, std::function<juce::String (float)> fmt, bool bipolar, Page page);
@@ -74,23 +80,39 @@ private:
     // Hero
     justcomp::ui::Gauge gauge;
     justcomp::ui::DynamicsVisualizer visualizer;
+    justcomp::ui::StereoMeterStrip meterStrip;
     bool showCurveOnMain = false;
+    int grScaleIndex = 1; // 0 = 6 dB, 1 = 18 dB, 2 = 36 dB
     std::array<float, justCompProcessor::kScHistory> scHistory {};
+
+    // Top bar preset stepping + quick Delta listen
+    justcomp::ui::PillButton prevPresetButton { "<" };
+    justcomp::ui::PillButton nextPresetButton { ">" };
+    justcomp::ui::PillButton deltaButton { juce::String::fromUTF8 ("\xce\x94") };
+
+    // View mode strip, zoomable GR scale & quick Sidechain listen
+    juce::Rectangle<int> viewTabsBox;
+    std::array<std::unique_ptr<justcomp::ui::TabButton>, 3> viewTabs;
+    justcomp::ui::PillButton grScaleButton { juce::String::fromUTF8 ("\xc2\xb1" "18 dB") };
+    justcomp::ui::PillButton scListenButton { "SC" };
 
     // Page tabs + controls (all direct children; each belongs to one page).
     // As in justStem, the pill strip is navigation only. Each page is one card:
     // choices as menus on the left of its header, switches on the right, knobs below.
-    std::array<std::unique_ptr<justcomp::ui::TabButton>, 5> pageTabs;
+    std::array<std::unique_ptr<justcomp::ui::TabButton>, kNumPages> pageTabs;
     juce::OwnedArray<justcomp::ui::Knob> knobs;
     std::vector<Page> knobPages;
     juce::StringArray knobIds;
 
     justcomp::ui::PillButton matchButton { "Match Reference" };
-    std::unique_ptr<justcomp::ui::ChoiceMenu> styleMenu, modeMenu, stereoMenu, osMenu, osPhaseMenu, listenMenu, profileMenu;
+    std::unique_ptr<justcomp::ui::ChoiceMenu> styleMenu, modeMenu, stereoMenu, osMenu, osPhaseMenu, listenMenu, profileMenu, goalMenu,
+                                              characterMenu, drivePosMenu, syncMenu, releaseSyncMenu;
     juce::ToggleButton autoMakeupToggle { "Auto Makeup" }, feedbackToggle { "Feedback" },
-                       autoReleaseToggle { "Auto Release" }, extScToggle { "Ext SC" }, softClipToggle { "Soft Clip" };
+                       autoReleaseToggle { "Auto Release" }, extScToggle { "Ext SC" }, midiScToggle { "MIDI" }, softClipToggle { "Soft Clip" },
+                       tpCeilingToggle { "True Peak" };
     std::unique_ptr<juce::ButtonParameterAttachment> autoMakeupAttachment, feedbackAttachment,
-                                                     autoReleaseAttachment, extScAttachment, softClipAttachment;
+                                                     autoReleaseAttachment, extScAttachment, midiScAttachment, softClipAttachment,
+                                                     tpCeilingAttachment;
 
     justCompProcessor::Telemetry lastTel {};
     float peakHoldGrDb = 0.0f;

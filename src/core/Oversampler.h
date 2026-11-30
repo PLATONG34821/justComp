@@ -9,14 +9,19 @@
 
 namespace justcomp
 {
-/** Linear-phase symmetric Kaiser-windowed halfband FIR 2x stage (31 taps, 8 non-zero odd pairs).
-    Zero phase distortion, > 88 dB stopband attenuation, and exact 15-sample roundtrip delay. */
+/** Linear-phase symmetric Kaiser-windowed halfband FIR 2x stage with (4 * Pairs - 1) taps.
+    Pairs = 32 (127 taps, stage 1): flat to 0.0005 dB at 20 kHz and >89 dB image rejection above 24.1 kHz at 44.1 kHz.
+    Pairs = 8 (31 taps, later stages): their input is already band-limited, so 31 taps stay as flat with >90 dB rejection.
+    Exact integer roundtrip delay of (2 * Pairs - 1) input-rate samples. */
+template <int Pairs>
 class HalfbandStage2x
 {
+    static_assert (Pairs >= 2 && (Pairs & (Pairs - 1)) == 0, "Pairs must be a power of two (ring-buffer masks)");
+
 public:
-    static constexpr int kPairs = 8;               // k = 0..7 -> taps +/-1, +/-3, ..., +/-15
-    static constexpr int kTaps = 4 * kPairs - 1;   // 31 taps (centre index = 15)
-    static constexpr int kLatencySamples = 15;     // (15 + 15) / 2 = 15 input-rate samples
+    static constexpr int kPairs = Pairs;
+    static constexpr int kTaps = 4 * kPairs - 1;
+    static constexpr int kLatencySamples = 2 * kPairs - 1;
 
     HalfbandStage2x() { initCoeffs(); reset(); }
 
@@ -33,43 +38,47 @@ public:
     {
         upHist[(std::size_t) upPos] = x;
 
-        // Sub-sample 2n hits the 8 symmetric odd-distance tap pairs around tap 15.
+        // Sub-sample 2n hits the symmetric odd-distance tap pairs around the centre tap.
         float acc = 0.0f;
         for (int k = 0; k < kPairs; ++k)
         {
-            const float a = upHist[(std::size_t) ((upPos + 16 - (kPairs - 1 - k)) & 15)];
-            const float b = upHist[(std::size_t) ((upPos + 16 - (kPairs + k)) & 15)];
+            const float a = upHist[(std::size_t) ((upPos + kUpLen - (kPairs - 1 - k)) & kUpMask)];
+            const float b = upHist[(std::size_t) ((upPos + kUpLen - (kPairs + k)) & kUpMask)];
             acc += coeffs2x[(std::size_t) k] * (a + b);
         }
         out0 = acc;
 
-        // Sub-sample 2n+1 hits only the centre tap (2 * 0.5 = 1.0) at x[n - 7].
-        out1 = upHist[(std::size_t) ((upPos + 16 - (kPairs - 1)) & 15)];
-        upPos = (upPos + 1) & 15;
+        // Sub-sample 2n+1 hits only the centre tap (2 * 0.5 = 1.0) at x[n - (Pairs - 1)].
+        out1 = upHist[(std::size_t) ((upPos + kUpLen - (kPairs - 1)) & kUpMask)];
+        upPos = (upPos + 1) & kUpMask;
     }
 
     /** Filter and downsample 2 high-rate samples (in0 at 2n, in1 at 2n+1) -> 1 base-rate sample. */
     float downsample (float in0, float in1)
     {
         downHist[(std::size_t) downPos] = in0;
-        downPos = (downPos + 1) & 31;
+        downPos = (downPos + 1) & kDownMask;
         downHist[(std::size_t) downPos] = in1;
 
-        // Evaluate 31-tap symmetric halfband FIR centred at age 16 (offsets 1..31 from downPos),
-        // giving an exact integer roundtrip delay of 15 base-rate samples.
-        float acc = 0.5f * downHist[(std::size_t) ((downPos + 32 - 16) & 31)];
+        // Evaluate the symmetric halfband FIR centred at age 2 * Pairs (offsets 1..4 * Pairs - 1 from downPos),
+        // giving an exact integer roundtrip delay of (2 * Pairs - 1) input-rate samples.
+        constexpr int centre = 2 * kPairs;
+        float acc = 0.5f * downHist[(std::size_t) ((downPos + kDownLen - centre) & kDownMask)];
         for (int k = 0; k < kPairs; ++k)
         {
             const int d = 2 * k + 1;
-            const float a = downHist[(std::size_t) ((downPos + 32 - (16 - d)) & 31)];
-            const float b = downHist[(std::size_t) ((downPos + 32 - (16 + d)) & 31)];
+            const float a = downHist[(std::size_t) ((downPos + kDownLen - (centre - d)) & kDownMask)];
+            const float b = downHist[(std::size_t) ((downPos + kDownLen - (centre + d)) & kDownMask)];
             acc += coeffs[(std::size_t) k] * (a + b);
         }
-        downPos = (downPos + 1) & 31;
+        downPos = (downPos + 1) & kDownMask;
         return acc;
     }
 
 private:
+    static constexpr int kUpLen = 2 * kPairs, kUpMask = kUpLen - 1;
+    static constexpr int kDownLen = 4 * kPairs, kDownMask = kDownLen - 1;
+
     static double besselI0 (double x)
     {
         double sum = 1.0, term = 1.0;
@@ -85,7 +94,7 @@ private:
 
     void initCoeffs()
     {
-        constexpr double beta = 8.6; // ~88 dB stopband attenuation
+        constexpr double beta = kPairs >= 32 ? 9.0 : 8.6; // ~89 dB / ~88 dB stopband attenuation
         const double invI0 = 1.0 / besselI0 (beta);
         double pairSum = 0.0;
         double raw[kPairs];
@@ -109,8 +118,8 @@ private:
 
     std::array<float, kPairs> coeffs {};
     std::array<float, kPairs> coeffs2x {};
-    std::array<float, 16> upHist {};
-    std::array<float, 32> downHist {};
+    std::array<float, kUpLen> upHist {};
+    std::array<float, kDownLen> downHist {};
     int upPos = 0, downPos = 0;
 };
 
@@ -171,12 +180,15 @@ public:
     void reset()
     {
         for (int ch = 0; ch < 2; ++ch)
+        {
+            first[ch].reset();
             for (int s = 0; s < kMaxOrder; ++s)
             {
-                stages[s][ch].reset();
+                if (s > 0) rest[s - 1][ch].reset();
                 minStages[s][ch].reset();
                 align[s][ch] = 0.0f;
             }
+        }
     }
 
     /** Exact base-rate integer latency for order 0 (1x) .. 4 (16x); Minimum-Phase mode has 0-sample latency. */
@@ -184,8 +196,9 @@ public:
     {
         if (minPhase || order <= 0)
             return 0;
-        static constexpr int lat[kMaxOrder + 1] { 0, 15, 23, 27, 29 };
-        return lat[order > kMaxOrder ? kMaxOrder : order];
+        // Stage 1 roundtrip + later 31-tap stages (15 samples at 2x/4x/8x, each padded by one sample -> 8, 4, 2).
+        static constexpr int later[kMaxOrder + 1] { 0, 0, 8, 12, 14 };
+        return FirstStage::kLatencySamples + later[order > kMaxOrder ? kMaxOrder : order];
     }
 
     /** 1 base-rate sample -> (1 << order) high-rate samples in `out`. */
@@ -201,8 +214,10 @@ public:
             {
                 if (minPhase)
                     minStages[s][ch].upsample (cur[i], next[2 * i], next[2 * i + 1]);
+                else if (s == 0)
+                    first[ch].upsample (cur[i], next[2 * i], next[2 * i + 1]);
                 else
-                    stages[s][ch].upsample (cur[i], next[2 * i], next[2 * i + 1]);
+                    rest[s - 1][ch].upsample (cur[i], next[2 * i], next[2 * i + 1]);
             }
             std::swap (cur, next);
         }
@@ -224,7 +239,8 @@ public:
             for (int i = 0; i < n; ++i)
             {
                 next[i] = minPhase ? minStages[s][ch].downsample (cur[2 * i], cur[2 * i + 1])
-                                   : stages[s][ch].downsample (cur[2 * i], cur[2 * i + 1]);
+                        : s == 0   ? first[ch].downsample (cur[2 * i], cur[2 * i + 1])
+                                   : rest[s - 1][ch].downsample (cur[2 * i], cur[2 * i + 1]);
             }
             if (! minPhase && s > 0)
             {
@@ -240,7 +256,9 @@ public:
     }
 
 private:
-    HalfbandStage2x stages[kMaxOrder][2];
+    using FirstStage = HalfbandStage2x<32>;
+    FirstStage first[2];
+    HalfbandStage2x<8> rest[kMaxOrder - 1][2];
     MinPhaseHalfbandStage2x minStages[kMaxOrder][2];
     float align[kMaxOrder][2] {};
 };

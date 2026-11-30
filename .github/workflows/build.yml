@@ -94,7 +94,7 @@ jobs:
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           ditto build/justComp_artefacts/Release/AU/justComp.component ~/Library/Audio/Plug-Ins/Components/justComp.component
           killall -9 AudioComponentRegistrar || true
-          auval -v aufx Jc01 Cvtl
+          auval -v aumf Jc01 Cvtl
 
       - uses: actions/upload-artifact@v7
         with:

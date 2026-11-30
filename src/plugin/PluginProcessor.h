@@ -17,7 +17,7 @@ class justCompProcessor final : public juce::AudioProcessor,
                                 private juce::Thread
 {
 public:
-    static constexpr int kScopePoints = 240;
+    static constexpr int kScopePoints = 300;
     static constexpr int kLearnFramesNeeded = 1500; // 15 s of active (> -58 dBFS) audio; silence doesn't count
     static constexpr int kLearnFramesMin = 300;     // Finish is allowed after 3 s
     static constexpr int kScHistory = 4096;        // mono detector-input history for the SC EQ spectrum
@@ -27,17 +27,26 @@ public:
         float inputDb = -100.0f;
         float outputDb = -100.0f;
         float grDb = 0.0f;
+        float grDbR = 0.0f;
     };
 
     struct Telemetry
     {
         float inputPeakDb = -100.0f;
         float outputPeakDb = -100.0f;
+        float inputPeakDbL = -100.0f;
+        float inputPeakDbR = -100.0f;
+        float outputPeakDbL = -100.0f;
+        float outputPeakDbR = -100.0f;
+        float outputTruePeakDb = -100.0f;
         float detectorDb = -100.0f;
         float gainReductionDb = 0.0f; // amount (>= 0); gainIsBoost says whether it is a lift
+        float gainReductionDbL = 0.0f;
+        float gainReductionDbR = 0.0f;
         bool gainIsBoost = false;
         float autoLufsTrimDb = 0.0f;
         float inputLufs = -70.0f;
+        float outputLufs = -70.0f;
         float outputLufsEst = -70.0f;
         float crestDb = 0.0f;
         float subRatio = 0.0f; // share of energy below 120 Hz over the last 2 s
@@ -51,6 +60,10 @@ public:
         bool learning = false;
         bool waitingForAudio = false;
         float learnProgress = 0.0f;
+
+        std::array<float, 16> spectralCutsDb {}; // live dynamic cut of each spectral band (dB)
+        bool tempoSync = false;
+        bool releaseSynced = false; // Release Sync is setting the release from the host tempo
 
         justcomp::AutoRideOffsets ride {};
         justcomp::CompParams baseParams {};
@@ -108,7 +121,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return JucePlugin_Name; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
@@ -119,6 +132,8 @@ public:
     void setCurrentProgram (int index) override;
     void selectFactoryPreset (int index);
     const juce::String getProgramName (int index) override;
+    static juce::String presetCategory (int index);
+    void stepPreset (int delta);
     void changeProgramName (int, const juce::String&) override {}
 
     // User presets (.jcpreset XML files in userPresetFolder())
@@ -132,10 +147,14 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    /** Release time (ms) of a Release Sync division (0 = Off) at `bpm`, clamped to the release range; 0 when off. */
+    static double syncedReleaseMs (int division, double bpm);
+
 private:
     void run() override;
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     justcomp::CompParams readBaseParams() const;
+    bool applyReleaseSync (justcomp::CompParams& p, double bpm) const;
     void applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp = true, bool resetNeutral = false);
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
@@ -170,7 +189,10 @@ private:
     std::atomic<float>* pStereoLink = nullptr;
     std::atomic<float>* pOversampling = nullptr;
     std::atomic<float>* pSoftClip = nullptr;
+    std::atomic<float>* pClipCeiling = nullptr;
     std::atomic<float>* pExtSc = nullptr;
+    std::atomic<float>* pMidiSc = nullptr;
+    std::atomic<float>* pAiGoal = nullptr;
 
     // v0.3 detector & monitoring
     std::atomic<float>* pMode = nullptr;
@@ -197,6 +219,20 @@ private:
     std::atomic<float>* pFeedback = nullptr;
     std::atomic<float>* pSpectral = nullptr;
     std::atomic<float>* pOsPhase = nullptr;
+    std::atomic<float>* pDrive = nullptr;
+    std::atomic<float>* pCharacter = nullptr;
+    std::atomic<float>* pDrivePos = nullptr;
+    std::atomic<float>* pTpCeiling = nullptr;
+    std::atomic<float>* pSpecLow = nullptr;
+    std::atomic<float>* pSpecHigh = nullptr;
+    std::atomic<float>* pSpecTilt = nullptr;
+    std::atomic<float>* pSpecSelect = nullptr;
+    std::atomic<float>* pSyncRate = nullptr;
+    std::atomic<float>* pSyncPhase = nullptr;
+    std::atomic<float>* pReleaseSync = nullptr;
+    std::atomic<float>* pPeakRelease = nullptr;
+    std::atomic<float>* pRmsRelease = nullptr;
+    std::atomic<float>* pCrest = nullptr;
 
     // Real-time DSP (audio thread only)
     justcomp::Compressor compressor;
@@ -233,8 +269,16 @@ private:
     // Metering atomics
     std::atomic<float> meterInPeakDb { -100.0f };
     std::atomic<float> meterOutPeakDb { -100.0f };
+    std::atomic<float> meterInPeakDbL { -100.0f };
+    std::atomic<float> meterInPeakDbR { -100.0f };
+    std::atomic<float> meterOutPeakDbL { -100.0f };
+    std::atomic<float> meterOutPeakDbR { -100.0f };
+    std::atomic<float> meterOutTruePeakDb { -100.0f };
+    std::atomic<float> meterOutLufs { -70.0f };
     std::atomic<float> meterDetectorDb { -100.0f };
     std::atomic<float> meterGrDb { 0.0f };
+    std::atomic<float> meterGrDbL { 0.0f };
+    std::atomic<float> meterGrDbR { 0.0f };
     std::atomic<bool> meterGrBoost { false };
     std::atomic<float> meterAutoLufsTrimDb { 0.0f };
     std::atomic<float> meterInLufs { -70.0f };
@@ -242,8 +286,18 @@ private:
     std::atomic<float> meterSubRatio { 0.0f };
     std::atomic<int> meterDetectedProfile { 0 };
     std::atomic<float> meterDetectedConf { 0.0f };
+    std::array<std::atomic<float>, 16> meterSpecCutDb {};
 
-    // Scope ring buffer (~45 Hz columns written from audio thread)
+    // MIDI note trigger buffer (audio thread only, pre-allocated in prepareToPlay)
+    std::vector<float> midiTrigBuf;
+    int midiHeldNotes = 0;
+    int midiTrigHoldSamples = 0;
+    float midiTrigVel = 0.0f;
+    double syncFreePpq = 0.0;  // tempo-sync beat position while the host is stopped
+    std::atomic<double> hostBpm { 120.0 }; // last host tempo seen by processBlock
+    int lfeChannel = -1;       // LFE index in the main bus (surround), cached in prepareToPlay
+
+    // Scope ring buffer (~60 Hz columns written from audio thread)
     std::array<ScopePoint, kScopePoints> scopeRing {};
     std::atomic<int> scopeWriteIdx { 0 };
 
@@ -251,7 +305,7 @@ private:
     std::array<std::atomic<float>, kScHistory> scRing {};
     std::atomic<int> scRingWrite { 0 };
     int scopeSampleAccum = 0;
-    float scopeChunkInDb = -100.0f, scopeChunkOutDb = -100.0f, scopeChunkGrDb = 0.0f;
+    float scopeChunkInDb = -100.0f, scopeChunkOutDb = -100.0f, scopeChunkGrDb = 0.0f, scopeChunkGrDbR = 0.0f;
 
     // Learned base prediction (guarded by stateLock)
     mutable juce::CriticalSection stateLock;

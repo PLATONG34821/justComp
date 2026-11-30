@@ -13,35 +13,38 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "threshold", 1 }, "Threshold",
-        juce::NormalisableRange<float> (-48.0f, 0.0f, 0.1f), -18.0f,
+        juce::NormalisableRange<float> (-60.0f, 0.0f, 0.1f), -18.0f,
         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
     {
-        juce::NormalisableRange<float> r (1.0f, 20.0f, 0.05f);
+        juce::NormalisableRange<float> r (1.0f, 100.0f, 0.05f);
         r.setSkewForCentre (4.0f);
         params.push_back (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { "ratio", 1 }, "Ratio", r, 4.0f,
             juce::AudioParameterFloatAttributes().withLabel (":1")));
     }
     {
-        juce::NormalisableRange<float> r (0.1f, 100.0f, 0.1f);
+        juce::NormalisableRange<float> r (0.01f, 250.0f, 0.01f);
         r.setSkewForCentre (12.0f);
         params.push_back (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { "attack", 1 }, "Attack", r, 10.0f,
             juce::AudioParameterFloatAttributes().withLabel ("ms")));
     }
     {
-        juce::NormalisableRange<float> r (10.0f, 1000.0f, 1.0f);
+        juce::NormalisableRange<float> r (5.0f, 2500.0f, 1.0f);
         r.setSkewForCentre (140.0f);
         params.push_back (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { "release", 1 }, "Release", r, 120.0f,
             juce::AudioParameterFloatAttributes().withLabel ("ms")));
     }
 
-    params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "knee", 1 }, "Knee",
-        juce::NormalisableRange<float> (0.0f, 18.0f, 0.1f), 6.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    {
+        juce::NormalisableRange<float> r (0.0f, 60.0f, 0.1f);
+        r.setSkewForCentre (10.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "knee", 1 }, "Knee", r, 6.0f,
+            juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    }
 
     {
         juce::NormalisableRange<float> r (20.0f, 400.0f, 1.0f);
@@ -76,7 +79,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
 
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "profile", 1 }, "AI Profile",
-        juce::StringArray { "Auto", "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns" }, 0));
+        juce::StringArray { "Auto", "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns",
+                            "Organ", "Pad", "Woodwinds" }, 0));
 
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "auto_ride", 1 }, "AI Auto-Ride", false));
@@ -92,11 +96,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
     // v0.2 Pro DSP parameters
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "style", 1 }, "Style",
-        juce::StringArray { "Clean", "VCA", "Opto", "FET" }, 1));
+        juce::StringArray { "Clean", "VCA", "Opto", "FET", "Mastering", "Punch", "Vari-Mu" }, 1));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "lookahead", 1 }, "Lookahead",
-        juce::NormalisableRange<float> (0.0f, 20.0f, 0.1f), 0.0f,
+        juce::NormalisableRange<float> (-20.0f, 20.0f, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel ("ms")));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -111,8 +115,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "soft_clip", 1 }, "Soft Clip", false));
 
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "clip_ceiling", 1 }, "Clip Ceiling",
+        juce::NormalisableRange<float> (-12.0f, 0.0f, 0.1f), -0.1f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
     params.push_back (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "ext_sc", 1 }, "External Sidechain", false));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "midi_sc", 1 }, "MIDI Trigger", false));
+
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "ai_goal", 1 }, "AI Goal",
+        juce::StringArray { "Balanced", "Transparent", "Punchy", "Warm", "Glue" }, 0));
 
     // v0.3 detector & monitoring parameters
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
@@ -211,6 +227,68 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
         juce::ParameterID { "os_phase", 1 }, "Oversampling Phase",
         juce::StringArray { "Linear", "Minimum" }, 0));
 
+    // Character drive stage + true-peak ceiling
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "drive", 1 }, "Drive",
+        juce::NormalisableRange<float> (0.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "character", 1 }, "Character",
+        juce::StringArray { "Tube", "Diode", "Tape", "Transformer" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "drive_pos", 1 }, "Drive Position",
+        juce::StringArray { "Post", "Pre" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "tp_ceiling", 1 }, "True Peak Ceiling", false));
+
+    // Spectral engine controls
+    {
+        juce::NormalisableRange<float> lo (20.0f, 2000.0f, 1.0f);
+        lo.setSkewForCentre (200.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "spec_low", 1 }, "Spectral Low", lo, 20.0f, juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+        juce::NormalisableRange<float> hi (1000.0f, 20000.0f, 10.0f);
+        hi.setSkewForCentre (5000.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "spec_high", 1 }, "Spectral High", hi, 20000.0f, juce::AudioParameterFloatAttributes().withLabel ("Hz")));
+    }
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spec_tilt", 1 }, "Spectral Tilt",
+        juce::NormalisableRange<float> (-3.0f, 3.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB/oct")));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "spec_select", 1 }, "Spectral Selectivity",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 50.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    // Host tempo-synced trigger
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "sync_rate", 1 }, "Tempo Sync",
+        juce::StringArray { "Off", "1/1", "1/2", "1/4", "1/8", "1/16", "1/4T", "1/8T" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "release_sync", 1 }, "Release Sync",
+        juce::StringArray { "Off", "1/4", "1/8", "1/16", "1/32", "1/4T", "1/8T", "1/16T", "1/4D", "1/8D" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "sync_phase", 1 }, "Sync Phase",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%")));
+
+    // Mastering / Auto-Release ballistics (0 ms = derived from Release)
+    {
+        juce::NormalisableRange<float> pr (0.0f, 1000.0f, 1.0f);
+        pr.setSkewForCentre (80.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "peak_release", 1 }, "Peak Release", pr, 0.0f, juce::AudioParameterFloatAttributes().withLabel ("ms")));
+        juce::NormalisableRange<float> rr (0.0f, 5000.0f, 1.0f);
+        rr.setSkewForCentre (600.0f);
+        params.push_back (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { "rms_release", 1 }, "RMS Release", rr, 0.0f, juce::AudioParameterFloatAttributes().withLabel ("ms")));
+    }
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "crest", 1 }, "Crest",
+        juce::NormalisableRange<float> (2.0f, 20.0f, 0.1f), 7.2f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
     return { params.begin(), params.end() };
 }
 
@@ -244,7 +322,10 @@ justCompProcessor::justCompProcessor()
     pStereoLink   = apvts.getRawParameterValue ("stereo_link");
     pOversampling = apvts.getRawParameterValue ("oversampling");
     pSoftClip     = apvts.getRawParameterValue ("soft_clip");
+    pClipCeiling  = apvts.getRawParameterValue ("clip_ceiling");
     pExtSc        = apvts.getRawParameterValue ("ext_sc");
+    pMidiSc       = apvts.getRawParameterValue ("midi_sc");
+    pAiGoal       = apvts.getRawParameterValue ("ai_goal");
     pMode         = apvts.getRawParameterValue ("mode");
     pHold         = apvts.getRawParameterValue ("hold");
     pRange        = apvts.getRawParameterValue ("range");
@@ -269,17 +350,35 @@ justCompProcessor::justCompProcessor()
     pFeedback     = apvts.getRawParameterValue ("feedback");
     pSpectral     = apvts.getRawParameterValue ("spectral");
     pOsPhase      = apvts.getRawParameterValue ("os_phase");
+    pDrive        = apvts.getRawParameterValue ("drive");
+    pCharacter    = apvts.getRawParameterValue ("character");
+    pDrivePos     = apvts.getRawParameterValue ("drive_pos");
+    pTpCeiling    = apvts.getRawParameterValue ("tp_ceiling");
+    pSpecLow      = apvts.getRawParameterValue ("spec_low");
+    pSpecHigh     = apvts.getRawParameterValue ("spec_high");
+    pSpecTilt     = apvts.getRawParameterValue ("spec_tilt");
+    pSpecSelect   = apvts.getRawParameterValue ("spec_select");
+    pSyncRate     = apvts.getRawParameterValue ("sync_rate");
+    pSyncPhase    = apvts.getRawParameterValue ("sync_phase");
+    pReleaseSync  = apvts.getRawParameterValue ("release_sync");
+    pPeakRelease  = apvts.getRawParameterValue ("peak_release");
+    pRmsRelease   = apvts.getRawParameterValue ("rms_release");
+    pCrest        = apvts.getRawParameterValue ("crest");
 
     apvts.addParameterListener ("intensity", this);
+    apvts.addParameterListener ("ai_goal", this);
     apvts.addParameterListener ("auto_ride", this);
     apvts.addParameterListener ("lookahead", this);
     apvts.addParameterListener ("oversampling", this);
     apvts.addParameterListener ("os_phase", this);
+    apvts.addParameterListener ("soft_clip", this);
+    apvts.addParameterListener ("tp_ceiling", this);
 
-    compressor.prepare (48000.0);
+    compressor.prepare (48000.0, justcomp::Compressor::kMaxSurroundCh);
     compressor.setParams (readBaseParams(), true);
     setLatencySamples (compressor.latencySamples());
     reportedLatency.store (compressor.latencySamples(), std::memory_order_relaxed);
+    midiTrigBuf.assign (4096, 0.0f);
     analyzer.prepare (48000.0);
     undoManager.clearUndoHistory();
     startThread (juce::Thread::Priority::normal);
@@ -288,7 +387,7 @@ justCompProcessor::justCompProcessor()
 justCompProcessor::~justCompProcessor()
 {
     alive->store (false, std::memory_order_release);
-    for (const char* id : { "intensity", "auto_makeup", "auto_ride", "lookahead", "oversampling", "os_phase" })
+    for (const char* id : { "intensity", "ai_goal", "auto_ride", "lookahead", "oversampling", "os_phase", "soft_clip", "tp_ceiling" })
         apvts.removeParameterListener (id, this);
     stopThread (2000);
 }
@@ -299,24 +398,41 @@ bool justCompProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
     const auto out = layouts.getMainOutputChannelSet();
     if (in != out)
         return false;
-    if (in != juce::AudioChannelSet::mono() && in != juce::AudioChannelSet::stereo())
+    const bool validMain = (in == juce::AudioChannelSet::mono()
+                         || in == juce::AudioChannelSet::stereo()
+                         || in == juce::AudioChannelSet::createLCR()
+                         || in == juce::AudioChannelSet::quadraphonic()
+                         || in == juce::AudioChannelSet::create5point0()
+                         || in == juce::AudioChannelSet::create5point1()
+                         || in == juce::AudioChannelSet::create7point0()
+                         || in == juce::AudioChannelSet::create7point1()
+                         || in == juce::AudioChannelSet::create7point1point2());
+    if (! validMain)
         return false;
 
     if (layouts.inputBuses.size() > 1)
     {
         const auto sc = layouts.getChannelSet (true, 1);
-        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono() && sc != juce::AudioChannelSet::stereo())
+        if (! sc.isDisabled() && sc != juce::AudioChannelSet::mono()
+            && sc != juce::AudioChannelSet::stereo() && sc != in)
             return false;
     }
     return true;
 }
 
-void justCompProcessor::prepareToPlay (double sampleRate, int)
+void justCompProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     currentSampleRate.store (sampleRate, std::memory_order_relaxed);
     analyzerNeedsPrepare.store (true, std::memory_order_release);
-    compressor.prepare (sampleRate);
+    compressor.prepare (sampleRate, std::max (2, getMainBusNumInputChannels()));
     compressor.setParams (readBaseParams(), true);
+    lfeChannel = getBus (false, 0)->getCurrentLayout().getChannelIndexForType (juce::AudioChannelSet::LFE);
+    syncFreePpq = 0.0;
+
+    midiTrigBuf.assign ((std::size_t) std::max (4096, samplesPerBlock), 0.0f);
+    midiHeldNotes = 0;
+    midiTrigHoldSamples = 0;
+    midiTrigVel = 0.0f;
 
     const int lat = compressor.latencySamples();
     reportedLatency.store (lat, std::memory_order_relaxed);
@@ -326,6 +442,25 @@ void justCompProcessor::prepareToPlay (double sampleRate, int)
     scopeChunkInDb = -100.0f;
     scopeChunkOutDb = -100.0f;
     scopeChunkGrDb = 0.0f;
+    scopeChunkGrDbR = 0.0f;
+}
+
+double justCompProcessor::syncedReleaseMs (int division, double bpm)
+{
+    // Off, 1/4, 1/8, 1/16, 1/32, 1/4T, 1/8T, 1/16T, 1/4D, 1/8D  (in quarter-note beats)
+    static constexpr double kBeats[10] { 0.0, 1.0, 0.5, 0.25, 0.125, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0, 1.5, 0.75 };
+    if (division <= 0 || division >= 10 || bpm <= 0.0)
+        return 0.0;
+    return std::clamp (kBeats[division] * 60000.0 / bpm, 5.0, 2500.0);
+}
+
+bool justCompProcessor::applyReleaseSync (justcomp::CompParams& p, double bpm) const
+{
+    const double ms = syncedReleaseMs ((int) std::round (pReleaseSync->load (std::memory_order_relaxed)), bpm);
+    if (ms <= 0.0)
+        return false;
+    p.releaseMs = (float) ms; // overrides the knob and any Auto-Ride release scaling: the release lands on the grid
+    return true;
 }
 
 justcomp::CompParams justCompProcessor::readBaseParams() const
@@ -341,13 +476,15 @@ justcomp::CompParams justCompProcessor::readBaseParams() const
     p.makeupDb          = pMakeup->load (std::memory_order_relaxed);
     p.outputGainDb      = pOutputGain->load (std::memory_order_relaxed);
     p.mix               = pMix->load (std::memory_order_relaxed) * 0.01f;
-    p.style             = (justcomp::CompStyle) std::clamp ((int) std::round (pStyle->load (std::memory_order_relaxed)), 0, 3);
+    p.style             = (justcomp::CompStyle) std::clamp ((int) std::round (pStyle->load (std::memory_order_relaxed)), 0, justcomp::kNumStyles - 1);
     p.lookaheadMs       = pLookahead->load (std::memory_order_relaxed);
     p.stereoLink        = pStereoLink->load (std::memory_order_relaxed) * 0.01f;
     p.oversamplingOrder = std::clamp ((int) std::round (pOversampling->load (std::memory_order_relaxed)), 0, 4);
     p.softClip          = pSoftClip->load (std::memory_order_relaxed) > 0.5f;
+    p.clipCeilingDb     = pClipCeiling->load (std::memory_order_relaxed);
     p.autoLufsMatch     = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
     p.extSidechain      = pExtSc->load (std::memory_order_relaxed) > 0.5f;
+    p.midiSidechain     = pMidiSc->load (std::memory_order_relaxed) > 0.5f;
     p.bypass            = pBypass->load (std::memory_order_relaxed) > 0.5f;
     p.mode              = (justcomp::CompMode) std::clamp ((int) std::round (pMode->load (std::memory_order_relaxed)), 0, 4);
     p.holdMs            = pHold->load (std::memory_order_relaxed);
@@ -374,10 +511,21 @@ justcomp::CompParams justCompProcessor::readBaseParams() const
     p.feedback          = pFeedback->load (std::memory_order_relaxed) > 0.5f;
     p.spectral          = pSpectral->load (std::memory_order_relaxed) * 0.01f;
     p.minPhaseOs        = pOsPhase->load (std::memory_order_relaxed) > 0.5f;
+    p.driveDb           = pDrive->load (std::memory_order_relaxed);
+    p.character         = (justcomp::Character) std::clamp ((int) std::round (pCharacter->load (std::memory_order_relaxed)), 0, justcomp::kNumCharacters - 1);
+    p.drivePre          = pDrivePos->load (std::memory_order_relaxed) > 0.5f;
+    p.truePeakCeiling   = pTpCeiling->load (std::memory_order_relaxed) > 0.5f;
+    p.specLowHz         = pSpecLow->load (std::memory_order_relaxed);
+    p.specHighHz        = pSpecHigh->load (std::memory_order_relaxed);
+    p.specTiltDb        = pSpecTilt->load (std::memory_order_relaxed);
+    p.specSelectivity   = pSpecSelect->load (std::memory_order_relaxed) * 0.01f;
+    p.peakReleaseMs     = pPeakRelease->load (std::memory_order_relaxed);
+    p.rmsReleaseMs      = pRmsRelease->load (std::memory_order_relaxed);
+    p.crestDb           = pCrest->load (std::memory_order_relaxed);
     return p;
 }
 
-void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -398,13 +546,87 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const float* extScR = (hasScBus && scBuf.getNumChannels() > 1) ? scBuf.getReadPointer (1) : extScL;
 
     const auto base = readBaseParams();
-    const bool useExtSc = base.extSidechain && extScL != nullptr;
+    const int syncIdx = std::clamp ((int) std::round (pSyncRate->load (std::memory_order_relaxed)), 0, 7);
+    const bool useMidiSc = base.midiSidechain || syncIdx > 0; // tempo sync drives the same trigger input as MIDI
+    const bool useExtSc = ! useMidiSc && base.extSidechain && extScL != nullptr;
+    const double srNow = currentSampleRate.load (std::memory_order_relaxed);
 
-    // 1. Push detector source (External Sidechain when active, else Main Input with Input Gain) into lock-free AI FIFO.
+    // Sample-accurate MIDI note trigger waveform (always track held notes so turning MIDI on/off never hangs).
+    if ((int) midiTrigBuf.size() < n)
+        midiTrigBuf.resize ((std::size_t) n, 0.0f);
     {
-        const float* srcL = useExtSc ? extScL : left;
-        const float* srcR = useExtSc ? (extScR != nullptr ? extScR : extScL) : (right != nullptr ? right : left);
-        const float srcGain = useExtSc ? 1.0f : std::pow (10.0f, base.inputGainDb * 0.05f);
+        const int minHold = std::max (1, (int) (0.010 * srNow));
+        int pos = 0;
+        for (const auto meta : midiMessages)
+        {
+            const int evSample = std::clamp (meta.samplePosition, 0, n - 1);
+            for (; pos < evSample; ++pos)
+            {
+                const bool active = midiHeldNotes > 0 || midiTrigHoldSamples > 0;
+                midiTrigBuf[(std::size_t) pos] = active ? midiTrigVel : 0.0f;
+                if (midiTrigHoldSamples > 0) --midiTrigHoldSamples;
+            }
+            const auto msg = meta.getMessage();
+            if (msg.isNoteOn())
+            {
+                ++midiHeldNotes;
+                midiTrigVel = 0.25f + 0.75f * msg.getFloatVelocity();
+                midiTrigHoldSamples = minHold;
+            }
+            else if (msg.isNoteOff())
+            {
+                midiHeldNotes = std::max (0, midiHeldNotes - 1);
+            }
+            else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            {
+                midiHeldNotes = 0;
+                midiTrigHoldSamples = 0;
+            }
+        }
+        for (; pos < n; ++pos)
+        {
+            const bool active = midiHeldNotes > 0 || midiTrigHoldSamples > 0;
+            midiTrigBuf[(std::size_t) pos] = active ? midiTrigVel : 0.0f;
+            if (midiTrigHoldSamples > 0) --midiTrigHoldSamples;
+        }
+    }
+
+    // Host tempo (for the tempo-synced trigger and Release Sync); 120 BPM when the host gives none.
+    double bpm = 120.0, ppq = syncFreePpq;
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
+        {
+            if (const auto b = pos->getBpm()) bpm = std::clamp (*b, 20.0, 999.0);
+            if (pos->getIsPlaying())
+                if (const auto q = pos->getPpqPosition()) ppq = *q;
+        }
+    hostBpm.store (bpm, std::memory_order_relaxed);
+
+    // Host tempo-synced trigger: a 30 ms pulse on every division, following the host's beat position while it plays
+    // and free-running at the host tempo while stopped (so the pump can be dialled in without pressing play).
+    if (syncIdx > 0)
+    {
+        static constexpr double kDivBeats[8] { 0.0, 4.0, 2.0, 1.0, 0.5, 0.25, 2.0 / 3.0, 1.0 / 3.0 };
+        const double beatsPerSample = bpm / (60.0 * srNow);
+        const double div = kDivBeats[syncIdx];
+        const double phaseOff = pSyncPhase->load (std::memory_order_relaxed) * 0.01;
+        const double pulse = std::min (0.5, 0.030 * bpm / (60.0 * div));
+        const bool withNotes = base.midiSidechain;
+        for (int i = 0; i < n; ++i)
+        {
+            double ph = (ppq + i * beatsPerSample) / div - phaseOff;
+            ph -= std::floor (ph);
+            const float trig = ph < pulse ? 1.0f : 0.0f;
+            midiTrigBuf[(std::size_t) i] = withNotes ? std::max (midiTrigBuf[(std::size_t) i], trig) : trig;
+        }
+        syncFreePpq = ppq + n * beatsPerSample;
+    }
+
+    // 1. Push detector source into lock-free AI FIFO and mono SC ring buffer.
+    {
+        const float* srcL = useMidiSc ? midiTrigBuf.data() : (useExtSc ? extScL : left);
+        const float* srcR = useMidiSc ? midiTrigBuf.data() : (useExtSc ? (extScR != nullptr ? extScR : extScL) : (right != nullptr ? right : left));
+        const float srcGain = (useMidiSc || useExtSc) ? 1.0f : std::pow (10.0f, base.inputGainDb * 0.05f);
         int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
         audioFifo.prepareToWrite (n, s1, n1, s2, n2);
         for (int i = 0; i < n1; ++i)
@@ -430,6 +652,11 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     // 2. Apply base compressor parameters + Live Auto-Ride offsets (Option C).
     justcomp::CompParams effective = base;
+    if (useMidiSc)
+    {
+        effective.extSidechain = false;
+        effective.midiSidechain = true;
+    }
     if (pAutoRide->load (std::memory_order_relaxed) > 0.5f && ! base.bypass)
     {
         justcomp::AutoRideOffsets ride;
@@ -440,42 +667,89 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         ride.makeupDeltaDb    = rideMakeupDelta.load (std::memory_order_relaxed);
         ride.ratioScale       = rideRatioScale.load (std::memory_order_relaxed);
         ride.active           = rideActive.load (std::memory_order_relaxed);
-        effective = justcomp::AiEngine::combineWithRide (base, ride);
+        effective = justcomp::AiEngine::combineWithRide (effective, ride);
     }
+    applyReleaseSync (effective, bpm);
 
     const bool snap = snapDspRequested.exchange (false, std::memory_order_acq_rel);
     compressor.setParams (effective, snap);
 
-    auto m = compressor.process (left, right, (std::size_t) n, extScL, extScR);
-    meterGrBoost.store (m.gainReductionDb < 0.0f, std::memory_order_relaxed);
-    m.gainReductionDb = std::fabs (m.gainReductionDb); // meters show amount; meterGrBoost says which direction
+    justcomp::BlockMeters m {};
+    if (mainCh <= 2)
+    {
+        const float* scL = useMidiSc ? midiTrigBuf.data() : extScL;
+        const float* scR = useMidiSc ? midiTrigBuf.data() : extScR;
+        m = compressor.process (left, right, (std::size_t) n, scL, scR);
+    }
+    else
+    {
+        float* chPtrs[justcomp::Compressor::kMaxSurroundCh] {};
+        const int activeCh = std::min (mainCh, justcomp::Compressor::kMaxSurroundCh);
+        for (int c = 0; c < activeCh; ++c)
+            chPtrs[c] = mainBuf.getWritePointer (c);
+        const float* scPtrs[justcomp::Compressor::kMaxSurroundCh] {};
+        int scCnt = 0;
+        if (useMidiSc)
+        {
+            scPtrs[0] = midiTrigBuf.data();
+            scCnt = 1;
+        }
+        else if (hasScBus)
+        {
+            scCnt = std::min (scBuf.getNumChannels(), justcomp::Compressor::kMaxSurroundCh);
+            for (int c = 0; c < scCnt; ++c)
+                scPtrs[c] = scBuf.getReadPointer (c);
+        }
+        m = compressor.processMulti (chPtrs, activeCh, (std::size_t) n, scCnt > 0 ? scPtrs : nullptr, scCnt, lfeChannel);
+    }
+    {
+        const auto cuts = compressor.spectralCutsDb();
+        for (std::size_t b = 0; b < cuts.size(); ++b)
+            meterSpecCutDb[b].store (cuts[b], std::memory_order_relaxed);
+    }
 
-    // 3. Publish peak/GR/LUFS-trim meters with smooth studio meter ballistics (~180 ms visual decay).
-    const double srNow = currentSampleRate.load (std::memory_order_relaxed);
+    meterGrBoost.store (m.gainReductionDb < 0.0f, std::memory_order_relaxed);
+    m.gainReductionDb = std::fabs (m.gainReductionDb);
+    m.gainReductionDbL = std::fabs (m.gainReductionDbL);
+    m.gainReductionDbR = std::fabs (m.gainReductionDbR);
+
+    // 3. Publish peak/GR/TruePeak/LUFS meters with smooth studio meter ballistics (~180 ms visual decay).
     const float grDecay = std::exp (-(float) n / std::max (1.0f, (float) (0.18 * srNow)));
-    const float prevGr = meterGrDb.load (std::memory_order_relaxed);
-    meterGrDb.store (m.gainReductionDb >= prevGr ? m.gainReductionDb : prevGr * grDecay + m.gainReductionDb * (1.0f - grDecay),
-                     std::memory_order_relaxed);
+    auto smoothGr = [grDecay] (std::atomic<float>& atom, float cur) {
+        const float prev = atom.load (std::memory_order_relaxed);
+        atom.store (cur >= prev ? cur : prev * grDecay + cur * (1.0f - grDecay), std::memory_order_relaxed);
+    };
+    smoothGr (meterGrDb, m.gainReductionDb);
+    smoothGr (meterGrDbL, m.gainReductionDbL);
+    smoothGr (meterGrDbR, m.gainReductionDbR);
     meterInPeakDb.store (m.inputPeakDb, std::memory_order_relaxed);
     meterOutPeakDb.store (m.outputPeakDb, std::memory_order_relaxed);
+    meterInPeakDbL.store (m.inputPeakDbL, std::memory_order_relaxed);
+    meterInPeakDbR.store (m.inputPeakDbR, std::memory_order_relaxed);
+    meterOutPeakDbL.store (m.outputPeakDbL, std::memory_order_relaxed);
+    meterOutPeakDbR.store (m.outputPeakDbR, std::memory_order_relaxed);
+    meterOutTruePeakDb.store (m.outputTruePeakDb, std::memory_order_relaxed);
+    meterOutLufs.store (m.outputLufs, std::memory_order_relaxed);
     meterDetectorDb.store (m.detectorDb, std::memory_order_relaxed);
     meterAutoLufsTrimDb.store (m.autoLufsTrimDb, std::memory_order_relaxed);
 
-    // 4. Decimate into ~45 Hz scope history columns.
-    const int samplesPerCol = std::max (256, (int) (srNow / 45.0));
+    // 4. Decimate into ~60 Hz scope history columns.
+    const int samplesPerCol = std::max (128, (int) (srNow / 60.0));
     scopeSampleAccum += n;
     scopeChunkInDb  = std::max (scopeChunkInDb, m.inputPeakDb);
     scopeChunkOutDb = std::max (scopeChunkOutDb, m.outputPeakDb);
-    scopeChunkGrDb  = std::max (scopeChunkGrDb, m.gainReductionDb);
+    scopeChunkGrDb  = std::max (scopeChunkGrDb, m.gainReductionDbL);
+    scopeChunkGrDbR = std::max (scopeChunkGrDbR, m.gainReductionDbR);
     while (scopeSampleAccum >= samplesPerCol)
     {
         scopeSampleAccum -= samplesPerCol;
         const int idx = scopeWriteIdx.load (std::memory_order_relaxed);
-        scopeRing[(std::size_t) idx] = { scopeChunkInDb, scopeChunkOutDb, scopeChunkGrDb };
+        scopeRing[(std::size_t) idx] = { scopeChunkInDb, scopeChunkOutDb, scopeChunkGrDb, scopeChunkGrDbR };
         scopeWriteIdx.store ((idx + 1) % kScopePoints, std::memory_order_release);
         scopeChunkInDb = m.inputPeakDb;
         scopeChunkOutDb = m.outputPeakDb;
-        scopeChunkGrDb = m.gainReductionDb;
+        scopeChunkGrDb = m.gainReductionDbL;
+        scopeChunkGrDbR = m.gainReductionDbR;
     }
 }
 
@@ -622,6 +896,19 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bo
         setParam ("sc_bell2_gain", 0.0f);
         setParam ("sc_bell2_q",    1.2f);
         setParam ("listen",        0.0f);
+        setParam ("clip_ceiling",  -0.1f);
+        setParam ("midi_sc",       0.0f);
+        setParam ("sync_rate",     0.0f);
+        setParam ("release_sync",  0.0f);
+        setParam ("drive",         0.0f);
+        setParam ("drive_pos",     0.0f);
+        setParam ("spec_low",      20.0f);
+        setParam ("spec_high",     20000.0f);
+        setParam ("spec_tilt",     0.0f);
+        setParam ("spec_select",   50.0f);
+        setParam ("peak_release",  0.0f);
+        setParam ("rms_release",   0.0f);
+        setParam ("crest",         7.2f);
     }
     if (pBypass->load (std::memory_order_relaxed) > 0.5f)
         setParam ("bypass", 0.0f);
@@ -629,13 +916,10 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bo
 
 void justCompProcessor::parameterChanged (const juce::String& parameterID, float)
 {
-    if (parameterID == "lookahead" || parameterID == "oversampling" || parameterID == "os_phase")
+    if (parameterID == "lookahead" || parameterID == "oversampling" || parameterID == "os_phase"
+        || parameterID == "soft_clip" || parameterID == "tp_ceiling")
     {
-        const double srNow = currentSampleRate.load (std::memory_order_relaxed);
-        const int lookSamp = (int) std::round (pLookahead->load (std::memory_order_relaxed) * 0.001 * srNow);
-        const int osOrd = std::clamp ((int) std::round (pOversampling->load (std::memory_order_relaxed)), 0, 4);
-        const bool minPh = pOsPhase->load (std::memory_order_relaxed) > 0.5f;
-        const int totalLat = lookSamp + justcomp::StereoOversampler::latencySamples (osOrd, minPh);
+        const int totalLat = justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load (std::memory_order_relaxed));
         if (reportedLatency.exchange (totalLat, std::memory_order_relaxed) != totalLat)
             setLatencySamples (totalLat);
         return;
@@ -669,7 +953,8 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
     }
     const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
     const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
-    const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup);
+    const auto goal = (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
+    const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup, goal);
 
     auto guard = alive;
     juce::MessageManager::callAsync ([this, guard, updated] {
@@ -806,11 +1091,12 @@ void justCompProcessor::run()
                 const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
                 const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
                 const bool extSc = pExtSc->load (std::memory_order_relaxed) > 0.5f;
+                const auto goal = (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
 
-                auto pred = justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc);
+                auto pred = justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc, goal);
                 justcomp::AiEngine::refineOnAudio (pred, intensity, autoMakeup, learnAudioPendingL.data(),
                                                    learnAudioPendingR.data(), learnAudioPendingL.size(), learnAudioRate);
-                pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup);
+                pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup, goal);
                 {
                     const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
                     const juce::ScopedLock sl (stateLock);
@@ -871,7 +1157,8 @@ void justCompProcessor::run()
                         const juce::ScopedLock sl (stateLock);
                         lp = learnedPrediction;
                     }
-                    const float expectedThresh = justcomp::AiEngine::applyIntensity (lp, intensity, autoMakeup).thresholdDb;
+                    const auto goal = (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
+                    const float expectedThresh = justcomp::AiEngine::applyIntensity (lp, intensity, autoMakeup, goal).thresholdDb;
                     if (! lp.smartDucking && lp.learnedFeatures.valid
                         && std::fabs (base.thresholdDb - expectedThresh) < 6.0f)
                     {
@@ -903,11 +1190,20 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
     Telemetry t;
     t.inputPeakDb        = meterInPeakDb.load (std::memory_order_relaxed);
     t.outputPeakDb       = meterOutPeakDb.load (std::memory_order_relaxed);
+    t.inputPeakDbL       = meterInPeakDbL.load (std::memory_order_relaxed);
+    t.inputPeakDbR       = meterInPeakDbR.load (std::memory_order_relaxed);
+    t.outputPeakDbL      = meterOutPeakDbL.load (std::memory_order_relaxed);
+    t.outputPeakDbR      = meterOutPeakDbR.load (std::memory_order_relaxed);
+    t.outputTruePeakDb   = meterOutTruePeakDb.load (std::memory_order_relaxed);
     t.detectorDb         = meterDetectorDb.load (std::memory_order_relaxed);
     t.gainReductionDb    = meterGrDb.load (std::memory_order_relaxed);
+    t.gainReductionDbL   = meterGrDbL.load (std::memory_order_relaxed);
+    t.gainReductionDbR   = meterGrDbR.load (std::memory_order_relaxed);
     t.gainIsBoost        = meterGrBoost.load (std::memory_order_relaxed);
     t.autoLufsTrimDb     = meterAutoLufsTrimDb.load (std::memory_order_relaxed);
     t.inputLufs          = meterInLufs.load (std::memory_order_relaxed);
+    t.outputLufs         = meterOutLufs.load (std::memory_order_relaxed);
+    t.outputLufsEst      = t.outputLufs;
     t.crestDb            = meterCrestDb.load (std::memory_order_relaxed);
     t.subRatio           = meterSubRatio.load (std::memory_order_relaxed);
     t.latencySamples     = reportedLatency.load (std::memory_order_relaxed);
@@ -915,6 +1211,9 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
     t.sidechainBusConnected = scBusAvailable.load (std::memory_order_relaxed);
     t.detectedProfile    = (justcomp::SourceProfile) meterDetectedProfile.load (std::memory_order_relaxed);
     t.detectedConfidence = meterDetectedConf.load (std::memory_order_relaxed);
+    for (std::size_t b = 0; b < t.spectralCutsDb.size(); ++b)
+        t.spectralCutsDb[b] = meterSpecCutDb[b].load (std::memory_order_relaxed);
+    t.tempoSync = pSyncRate->load (std::memory_order_relaxed) > 0.5f;
 
     t.learning        = isLearning();
     t.waitingForAudio = waitingAudioState.load (std::memory_order_relaxed);
@@ -936,13 +1235,8 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
     {
         t.effectiveParams = t.baseParams;
     }
+    t.releaseSynced = applyReleaseSync (t.effectiveParams, hostBpm.load (std::memory_order_relaxed));
 
-    const float totalMakeup = t.effectiveParams.makeupDb + t.autoLufsTrimDb;
-    t.outputLufsEst = t.inputLufs > -68.0f
-        ? t.inputLufs + (t.baseParams.bypass ? -t.effectiveParams.inputGainDb
-                         : ((t.gainIsBoost ? 0.65f : -0.65f) * t.gainReductionDb + totalMakeup)
-                               * t.effectiveParams.mix + t.effectiveParams.outputGainDb)
-        : -70.0f;
     return t;
 }
 
@@ -1008,9 +1302,10 @@ juce::String justCompProcessor::matchReference (const juce::File& file)
 
     const float intensity = pIntensity->load() * 0.01f;
     const bool autoMakeup = pAutoMakeup->load() > 0.5f;
+    const auto goal = (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load()), 0, 4);
     const float reached = justcomp::AiEngine::matchReference (pred, ref, intensity, autoMakeup, l.data(), r.data(),
                                                               l.size(), learnedSr);
-    pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup);
+    pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup, goal);
     const juce::ScopedLock sl (stateLock);
     learnedPrediction = pred;
     lastExplanation = juce::String ("Matched ") + file.getFileNameWithoutExtension() + ": loud-to-quiet spread "
@@ -1031,17 +1326,17 @@ juce::String justCompProcessor::matchReference (const juce::File& file)
 
 justCompProcessor::Warning justCompProcessor::currentWarning (const Telemetry& t)
 {
-    // ~30 Hz from the editor timer: slow average plus a 1 s min/max window of the gain reduction.
+    // ~60 Hz from the editor timer: slow average plus a 1 s min/max window of the gain reduction.
     const bool playing = t.inputLufs > -60.0f && ! t.baseParams.bypass && ! t.learning;
     const float gr = t.gainIsBoost ? 0.0f : t.gainReductionDb;
-    warnGrAvg += 0.03f * (gr - warnGrAvg);
-    warnGrMax = std::max (gr, warnGrMax - 0.25f);
-    warnGrMin = std::min (gr, warnGrMin + 0.25f);
+    warnGrAvg += 0.015f * (gr - warnGrAvg);
+    warnGrMax = std::max (gr, warnGrMax - 0.125f);
+    warnGrMin = std::min (gr, warnGrMin + 0.125f);
 
     Warning w;
     const auto& p = t.baseParams;
     if (! playing) {}
-    else if (t.outputPeakDb > -0.3f && ! p.softClip)
+    else if (std::max (t.outputPeakDb, t.outputTruePeakDb) > -0.3f && ! p.softClip)
         w = { "Output is clipping. Fix: turn on Soft Clip", "soft_clip", 1.0f };
     else if (warnGrAvg > 14.0f && p.mode == justcomp::CompMode::Compress)
         w = { "Squashing hard (" + juce::String (warnGrAvg, 0) + " dB). Fix: threshold +4 dB", "threshold",
@@ -1049,7 +1344,7 @@ justCompProcessor::Warning justCompProcessor::currentWarning (const Telemetry& t
     else if (t.subRatio > 0.35f && p.scHpfHz < 90.0f && warnGrMax - warnGrMin > 6.0f && ! p.extSidechain)
         w = { "Bass is pumping the compressor. Fix: SC high-pass 120 Hz", "sc_hpf", 120.0f };
 
-    if (w.paramId.isNotEmpty()) { heldWarning = w; warnHoldTicks = 90; } // keep it up ~3 s so it doesn't flicker
+    if (w.paramId.isNotEmpty()) { heldWarning = w; warnHoldTicks = 180; } // keep it up ~3 s so it doesn't flicker
     else if (warnHoldTicks > 0 && --warnHoldTicks == 0) heldWarning = {};
     return heldWarning;
 }
@@ -1124,6 +1419,7 @@ std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
             tree.setProperty ("ai_crest",      learnedPrediction.learnedFeatures.crestDb, nullptr);
             tree.setProperty ("ai_trim",       learnedPrediction.thresholdTrimDb, nullptr);
             tree.setProperty ("ai_measuredGr", learnedPrediction.measuredGrDb, nullptr);
+            tree.setProperty ("ai_goal",       (int) learnedPrediction.goal, nullptr);
         }
     }
     return tree.createXml();
@@ -1153,12 +1449,12 @@ void justCompProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, boo
         learnedPrediction.baseTargetGrDb          = juce::jlimit (0.5f, 16.0f, (float) tree.getProperty ("ai_targetGr", 5.0));
         learnedPrediction.referenceLevelDb        = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_refDb", -16.0));
         learnedPrediction.peakCeilingDb           = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_peakDb", -6.0));
-        learnedPrediction.params.ratio            = juce::jlimit (1.0f, 20.0f, (float) tree.getProperty ("ai_ratio", 4.0));
-        learnedPrediction.params.attackMs         = juce::jlimit (0.1f, 100.0f, (float) tree.getProperty ("ai_attack", 10.0));
-        learnedPrediction.params.releaseMs        = juce::jlimit (10.0f, 1000.0f, (float) tree.getProperty ("ai_release", 120.0));
-        learnedPrediction.params.kneeDb           = juce::jlimit (0.0f, 18.0f, (float) tree.getProperty ("ai_knee", 6.0));
+        learnedPrediction.params.ratio            = juce::jlimit (1.0f, 100.0f, (float) tree.getProperty ("ai_ratio", 4.0));
+        learnedPrediction.params.attackMs         = juce::jlimit (0.01f, 250.0f, (float) tree.getProperty ("ai_attack", 10.0));
+        learnedPrediction.params.releaseMs        = juce::jlimit (5.0f, 2500.0f, (float) tree.getProperty ("ai_release", 120.0));
+        learnedPrediction.params.kneeDb           = juce::jlimit (0.0f, 60.0f, (float) tree.getProperty ("ai_knee", 6.0));
         learnedPrediction.params.scHpfHz          = juce::jlimit (20.0f, 400.0f, (float) tree.getProperty ("ai_scHpf", 60.0));
-        learnedPrediction.params.lookaheadMs      = juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_lookahead", 0.0));
+        learnedPrediction.params.lookaheadMs      = juce::jlimit (-20.0f, 20.0f, (float) tree.getProperty ("ai_lookahead", 0.0));
         learnedPrediction.params.stereoLink       = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_link", 1.0));
         learnedPrediction.params.holdMs           = juce::jlimit (0.0f, 500.0f, (float) tree.getProperty ("ai_hold", 0.0));
         learnedPrediction.params.rangeDb          = juce::jlimit (0.0f, 48.0f, (float) tree.getProperty ("ai_range", 48.0));
@@ -1168,7 +1464,7 @@ void justCompProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, boo
         learnedPrediction.params.scHpfSlope       = juce::jlimit (0, 2, (int) tree.getProperty ("ai_scHpfSlope", 0));
         learnedPrediction.params.scShelfHz        = juce::jlimit (1000.0f, 16000.0f, (float) tree.getProperty ("ai_scShelfHz", 8000.0));
         learnedPrediction.params.scShelfDb        = juce::jlimit (-18.0f, 18.0f, (float) tree.getProperty ("ai_scShelfDb", 0.0));
-        learnedPrediction.params.style            = (justcomp::CompStyle) juce::jlimit (0, 3, (int) tree.getProperty ("ai_style", 1));
+        learnedPrediction.params.style            = (justcomp::CompStyle) juce::jlimit (0, justcomp::kNumStyles - 1, (int) tree.getProperty ("ai_style", 1));
         learnedPrediction.params.autoRelease      = (bool) tree.getProperty ("ai_autoRel", false);
         learnedPrediction.params.feedback         = (bool) tree.getProperty ("ai_feedback", false);
         learnedPrediction.params.spectral         = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_spectral", 0.0));
@@ -1187,6 +1483,7 @@ void justCompProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, boo
         learnedPrediction.learnedFeatures.crestDb          = juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_crest", 10.0));
         learnedPrediction.thresholdTrimDb                  = juce::jlimit (-12.0f, 12.0f, (float) tree.getProperty ("ai_trim", 0.0));
         learnedPrediction.measuredGrDb                     = (float) tree.getProperty ("ai_measuredGr", -1.0);
+        learnedPrediction.goal                             = (justcomp::AiGoal) juce::jlimit (0, 4, (int) tree.getProperty ("ai_goal", 0));
     }
     hasLearned.store (learned, std::memory_order_release);
 }
@@ -1216,9 +1513,7 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
         snapDspRequested.store (true, std::memory_order_release);
         undoManager.clearUndoHistory();
     }
-    const int lat = (int) std::round (pLookahead->load() * 0.001 * currentSampleRate.load())
-                  + justcomp::StereoOversampler::latencySamples (std::clamp ((int) std::round (pOversampling->load()), 0, 4),
-                                                                 pOsPhase->load() > 0.5f);
+    const int lat = justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load());
     reportedLatency.store (lat, std::memory_order_relaxed);
     setLatencySamples (lat);
     sendChangeMessage();
@@ -1229,51 +1524,86 @@ namespace
 {
 struct FactoryPreset
 {
+    const char* category;
     const char* name;
     std::vector<std::pair<const char*, float>> values; // plain values applied on top of defaults
 };
 
 const std::vector<FactoryPreset>& factoryPresets()
 {
-    // Style: 0 Clean, 1 VCA, 2 Opto, 3 FET.  Mode: 0 Compress, 1 Expand, 2 Upward.
+    // Style: 0 Clean, 1 VCA, 2 Opto, 3 FET, 4 Mastering, 5 Punch, 6 Vari-Mu.  Mode: 0 Compress, 1 Expand, 2 Upward, 3 Inflate, 4 Shape.
+    // Character: 0 Tube, 1 Diode, 2 Tape, 3 Transformer.  Sync: 0 Off, 1 1/1, 2 1/2, 3 1/4, 4 1/8, 5 1/16, 6 1/4T, 7 1/8T.
     static const std::vector<FactoryPreset> presets {
-        { "Init", {} },
-        { "Vocal Leveler",   { { "style", 2 }, { "threshold", -24 }, { "ratio", 3 }, { "attack", 8 }, { "release", 160 },
-                               { "knee", 8 }, { "sc_hpf", 100 } } },
-        { "De-Esser",        { { "style", 0 }, { "threshold", -32 }, { "ratio", 6 }, { "attack", 0.5f }, { "release", 60 },
-                               { "knee", 3 }, { "sc_hpf", 400 }, { "sc_hpf_slope", 2 }, { "sc_bell_freq", 6500 }, { "sc_bell_gain", 12 }, { "sc_bell_q", 1.5f },
-                               { "range", 8 }, { "lookahead", 2 }, { "auto_makeup", 0 } } },
-        { "Drum Bus Glue",   { { "style", 1 }, { "threshold", -18 }, { "ratio", 2 }, { "attack", 30 }, { "release", 100 },
-                               { "knee", 4 }, { "sc_hpf", 90 } } },
-        { "Parallel Smash",  { { "style", 3 }, { "threshold", -36 }, { "ratio", 12 }, { "attack", 1 }, { "release", 80 },
-                               { "mix", 35 }, { "soft_clip", 1 } } },
-        { "Bass Control",    { { "style", 1 }, { "threshold", -20 }, { "ratio", 4 }, { "attack", 15 }, { "release", 150 },
-                               { "hold", 20 }, { "sc_hpf", 20 }, { "sc_lpf", 2000 } } },
-        { "Mastering Glue",  { { "style", 0 }, { "threshold", -12 }, { "ratio", 1.5f }, { "attack", 30 }, { "release", 200 },
-                               { "knee", 10 }, { "sc_hpf", 120 }, { "lookahead", 1 }, { "oversampling", 1 }, { "soft_clip", 1 } } },
-        { "Upward Detail",   { { "mode", 2 }, { "style", 0 }, { "threshold", -30 }, { "ratio", 2 }, { "attack", 5 },
-                               { "release", 120 }, { "knee", 8 }, { "range", 9 } } },
-        { "Noise Gate",      { { "mode", 1 }, { "style", 0 }, { "threshold", -45 }, { "ratio", 4 }, { "attack", 0.5f },
-                               { "release", 120 }, { "hold", 50 }, { "knee", 2 }, { "lookahead", 1 }, { "auto_makeup", 0 } } },
-        { "Sidechain Duck",  { { "style", 0 }, { "ext_sc", 1 }, { "threshold", -30 }, { "ratio", 6 }, { "attack", 1 },
-                               { "release", 180 }, { "hold", 40 }, { "sc_hpf", 20 }, { "auto_makeup", 0 } } },
-        { "Inflate Punch",   { { "mode", 3 }, { "style", 1 }, { "threshold", -18 }, { "ratio", 2 }, { "attack", 1 },
-                               { "release", 80 }, { "knee", 6 }, { "range", 4 }, { "oversampling", 1 }, { "soft_clip", 1 },
-                               { "auto_makeup", 0 } } },
-        { "Shape Squash",    { { "mode", 4 }, { "style", 0 }, { "threshold", -24 }, { "ratio", 3 }, { "attack", 5 },
-                               { "release", 120 }, { "knee", 6 }, { "range", 12 }, { "mix", 60 } } },
-        { "M/S Width Tamer", { { "style", 0 }, { "stereo_mode", 1 }, { "stereo_link", 0 }, { "threshold", -24 },
-                               { "ratio", 3 }, { "attack", 10 }, { "release", 150 } } },
+        { "Default",    "Init",               {} },
+        { "Vocals",     "Vocal Leveler",      { { "style", 2 }, { "threshold", -24 }, { "ratio", 3 }, { "attack", 8 }, { "release", 160 },
+                                                { "knee", 8 }, { "sc_hpf", 100 } } },
+        { "Vocals",     "De-Esser",           { { "style", 0 }, { "threshold", -32 }, { "ratio", 6 }, { "attack", 0.5f }, { "release", 60 },
+                                                { "knee", 3 }, { "sc_hpf", 400 }, { "sc_hpf_slope", 2 }, { "sc_bell_freq", 6500 }, { "sc_bell_gain", 12 }, { "sc_bell_q", 1.5f },
+                                                { "range", 8 }, { "lookahead", 2 }, { "auto_makeup", 0 } } },
+        { "Drums",      "Drum Bus Glue",      { { "style", 1 }, { "threshold", -18 }, { "ratio", 2 }, { "attack", 30 }, { "release", 100 },
+                                                { "knee", 4 }, { "sc_hpf", 90 } } },
+        { "Drums",      "Drum Bus Punch",     { { "style", 5 }, { "threshold", -20 }, { "ratio", 4 }, { "attack", 25 }, { "release", 80 },
+                                                { "knee", 4 }, { "sc_hpf", 80 }, { "lookahead", -3.0f }, { "auto_release", 1 } } },
+        { "Drums",      "Parallel Smash",     { { "style", 3 }, { "threshold", -36 }, { "ratio", 12 }, { "attack", 1 }, { "release", 80 },
+                                                { "mix", 35 }, { "soft_clip", 1 }, { "sc_hpf", 90 } } },
+        { "Bass",       "Bass Control",       { { "style", 1 }, { "threshold", -20 }, { "ratio", 4 }, { "attack", 15 }, { "release", 150 },
+                                                { "hold", 20 }, { "sc_hpf", 20 }, { "sc_lpf", 2000 } } },
+        { "Mastering",  "Mastering Glue",     { { "style", 0 }, { "threshold", -12 }, { "ratio", 1.5f }, { "attack", 30 }, { "release", 200 },
+                                                { "knee", 10 }, { "sc_hpf", 120 }, { "lookahead", 1 }, { "oversampling", 1 }, { "soft_clip", 1 } } },
+        { "Mastering",  "Mastering Transparent", { { "style", 4 }, { "threshold", -14 }, { "ratio", 1.8f }, { "attack", 25 }, { "release", 180 },
+                                                   { "knee", 24 }, { "sc_hpf", 60 }, { "oversampling", 2 }, { "soft_clip", 1 }, { "clip_ceiling", -0.3f } } },
+        { "Mastering",  "Brickwall Limit",    { { "style", 0 }, { "threshold", -10 }, { "ratio", 100 }, { "attack", 0.05f }, { "release", 60 },
+                                                { "knee", 0 }, { "lookahead", 2 }, { "oversampling", 2 }, { "soft_clip", 1 }, { "clip_ceiling", -0.3f } } },
+        { "Creative",   "Upward Detail",      { { "mode", 2 }, { "style", 0 }, { "threshold", -30 }, { "ratio", 2 }, { "attack", 5 },
+                                                { "release", 120 }, { "knee", 8 }, { "range", 9 } } },
+        { "Creative",   "Noise Gate",         { { "mode", 1 }, { "style", 0 }, { "threshold", -45 }, { "ratio", 4 }, { "attack", 0.5f },
+                                                { "release", 120 }, { "hold", 50 }, { "knee", 2 }, { "lookahead", 1 }, { "auto_makeup", 0 } } },
+        { "Sidechain",  "Sidechain Duck",     { { "style", 0 }, { "ext_sc", 1 }, { "threshold", -30 }, { "ratio", 6 }, { "attack", 1 },
+                                                { "release", 180 }, { "hold", 40 }, { "sc_hpf", 20 }, { "auto_makeup", 0 } } },
+        { "Sidechain",  "Spectral Vocal Duck",{ { "style", 0 }, { "ext_sc", 1 }, { "threshold", -26 }, { "ratio", 4 }, { "attack", 3 },
+                                                { "release", 140 }, { "spectral", 100 }, { "sc_hpf", 20 }, { "auto_makeup", 0 } } },
+        { "Sidechain",  "MIDI Pump",          { { "style", 0 }, { "midi_sc", 1 }, { "threshold", -18 }, { "ratio", 6 }, { "attack", 1 },
+                                                { "release", 160 }, { "range", 14 }, { "auto_makeup", 0 } } },
+        { "Creative",   "Inflate Punch",      { { "mode", 3 }, { "style", 1 }, { "threshold", -18 }, { "ratio", 2 }, { "attack", 1 },
+                                                { "release", 80 }, { "knee", 6 }, { "range", 4 }, { "oversampling", 1 }, { "soft_clip", 1 },
+                                                { "auto_makeup", 0 } } },
+        { "Creative",   "Shape Squash",       { { "mode", 4 }, { "style", 0 }, { "threshold", -24 }, { "ratio", 3 }, { "attack", 5 },
+                                                { "release", 120 }, { "knee", 6 }, { "range", 12 }, { "mix", 60 } } },
+        { "Mastering",  "M/S Width Tamer",    { { "style", 0 }, { "stereo_mode", 1 }, { "stereo_link", 0 }, { "threshold", -24 },
+                                                { "ratio", 3 }, { "attack", 10 }, { "release", 150 } } },
+        { "Mastering",  "Vari-Mu Glue",       { { "style", 6 }, { "threshold", -20 }, { "ratio", 2 }, { "attack", 25 }, { "release", 300 },
+                                                { "knee", 8 }, { "sc_hpf", 80 }, { "drive", 4 }, { "character", 0 } } },
+        { "Mastering",  "True Peak Master",   { { "style", 4 }, { "threshold", -12 }, { "ratio", 2 }, { "attack", 20 }, { "release", 200 },
+                                                { "knee", 12 }, { "peak_release", 60 }, { "rms_release", 900 }, { "crest", 7 },
+                                                { "oversampling", 1 }, { "soft_clip", 1 }, { "tp_ceiling", 1 }, { "clip_ceiling", -1.0f } } },
+        { "Sidechain",  "Tempo Pump 1/4",     { { "style", 0 }, { "sync_rate", 3 }, { "threshold", -18 }, { "ratio", 6 }, { "attack", 1 },
+                                                { "release", 180 }, { "range", 12 }, { "auto_makeup", 0 } } },
+        { "Creative",   "Tape Warmth",        { { "style", 1 }, { "threshold", -16 }, { "ratio", 2 }, { "attack", 15 }, { "release", 120 },
+                                                { "drive", 10 }, { "character", 2 }, { "oversampling", 1 } } },
+        // Producer practice: 1176-style peak catcher feeding an LA-2A-style leveler (Vocal Leveler), ~3-5 dB each.
+        { "Vocals",     "Vocal Peak Catch",   { { "style", 3 }, { "threshold", -22 }, { "ratio", 4 }, { "attack", 1 }, { "release", 50 },
+                                                { "knee", 2 }, { "sc_hpf", 100 } } },
+        // SSL G-bus recipe: 2:1, slow attack lets the drums through, Auto release, 1-3 dB of gain reduction.
+        { "Mastering",  "Mix Bus Glue",       { { "style", 1 }, { "threshold", -14 }, { "ratio", 2 }, { "attack", 30 }, { "release", 200 },
+                                                { "knee", 4 }, { "sc_hpf", 90 }, { "auto_release", 1 } } },
+        // 808s: gentle 2-3:1 with a slow attack (keeps the thump), clip/saturate for translation instead of squashing.
+        { "Bass",       "808 Sub Tamer",      { { "style", 0 }, { "threshold", -16 }, { "ratio", 2.5f }, { "attack", 30 }, { "release", 120 },
+                                                { "knee", 6 }, { "drive", 6 }, { "character", 2 }, { "soft_clip", 1 } } },
+        // Kick ducks the 808/bass: 4:1, ~5 ms attack, 60-100 ms release.
+        { "Sidechain",  "Kick Duck (808)",    { { "style", 0 }, { "ext_sc", 1 }, { "threshold", -26 }, { "ratio", 4 }, { "attack", 5 },
+                                                { "release", 80 }, { "sc_hpf", 20 }, { "auto_makeup", 0 } } },
     };
     return presets;
 }
 
 constexpr const char* kPresetParamIds[] {
     "threshold", "ratio", "attack", "release", "knee", "sc_hpf", "input_gain", "makeup", "output_gain", "mix", "bypass", "auto_makeup",
-    "style", "lookahead", "stereo_link", "oversampling", "os_phase", "soft_clip", "ext_sc",
+    "style", "lookahead", "stereo_link", "oversampling", "os_phase", "soft_clip", "clip_ceiling", "ext_sc", "midi_sc",
     "mode", "hold", "range", "floor", "rms_mix", "rms_length", "auto_release", "feedback", "spectral",
     "sc_gain", "sc_lpf", "sc_bell_freq", "sc_bell_gain", "stereo_mode", "listen",
-    "sc_hpf_slope", "sc_lpf_slope", "sc_bell_q", "sc_bell2_freq", "sc_bell2_gain", "sc_bell2_q", "sc_shelf_freq", "sc_shelf_gain"
+    "sc_hpf_slope", "sc_lpf_slope", "sc_bell_q", "sc_bell2_freq", "sc_bell2_gain", "sc_bell2_q", "sc_shelf_freq", "sc_shelf_gain",
+    "drive", "character", "drive_pos", "tp_ceiling", "spec_low", "spec_high", "spec_tilt", "spec_select",
+    "sync_rate", "sync_phase", "release_sync", "peak_release", "rms_release", "crest"
 };
 } // namespace
 
@@ -1286,6 +1616,44 @@ const juce::String justCompProcessor::getProgramName (int index)
 {
     const auto& presets = factoryPresets();
     return juce::isPositiveAndBelow (index, (int) presets.size()) ? juce::String (presets[(size_t) index].name) : juce::String();
+}
+
+juce::String justCompProcessor::presetCategory (int index)
+{
+    const auto& presets = factoryPresets();
+    return juce::isPositiveAndBelow (index, (int) presets.size()) ? juce::String (presets[(size_t) index].category) : juce::String();
+}
+
+void justCompProcessor::stepPreset (int delta)
+{
+    const int nFactory = getNumPrograms();
+    const auto folder = userPresetFolder();
+    auto userFiles = folder.findChildFiles (juce::File::findFiles, false, "*.jcpreset");
+    userFiles.sort();
+    const int total = nFactory + userFiles.size();
+    if (total <= 0)
+        return;
+
+    int cur = -1;
+    const auto curName = presetName();
+    if (currentProgram >= 0 && currentProgram < nFactory)
+    {
+        cur = currentProgram;
+    }
+    else
+    {
+        for (int i = 0; i < userFiles.size(); ++i)
+            if (userFiles[i].getFileNameWithoutExtension() == curName) { cur = nFactory + i; break; }
+        if (cur < 0)
+            for (int i = 0; i < nFactory; ++i)
+                if (getProgramName (i) == curName) { cur = i; break; }
+    }
+    if (cur < 0) cur = 0;
+    const int next = ((cur + delta) % total + total) % total;
+    if (next < nFactory)
+        selectFactoryPreset (next);
+    else
+        loadUserPreset (userFiles[next - nFactory]);
 }
 
 void justCompProcessor::setCurrentProgram (int index)

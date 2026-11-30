@@ -7,9 +7,9 @@ Train justComp's embedded neural models and export `src/core/ModelWeights.h`.
 
 Standard library only. The classifier learns from real labelled stems when --data is given; the settings
 predictor learns the hand-written rules in rule_targets(), applied to real measured features.
-  1. Source Classifier MLP:  26 features -> 64 (SiLU) -> 9 Softmax
-     {Vocal, Drums, Bass, Bus, Guitar, Keys, Synth, Strings, Horns}
-  2. Parameter Predictor MLP: (14 base features + 9 class probs) -> 40 (SiLU) -> 40 (SiLU) -> 14 Sigmoid
+  1. Source Classifier MLP:  26 features -> 64 (SiLU) -> 12 Softmax
+     {Vocal, Drums, Bass, Bus, Guitar, Keys, Synth, Strings, Horns, Organ, Pad, Woodwinds}
+  2. Parameter Predictor MLP: (14 base features + 12 class probs) -> 40 (SiLU) -> 40 (SiLU) -> 14 Sigmoid
      Outputs: [targetGrDb, ratio, logAttackMs, logReleaseMs, kneeDb, scHpfHz, lookaheadMs, stereoLink,
                holdMs, rmsMix, logRmsLengthMs, rangeDb, logScLpfHz, scShelfDb]
 """
@@ -21,7 +21,7 @@ import random
 
 FEAT_DIM = 26   # SignalFeatures::toVector(): 14 base + 8 octave-band shape + flux, zcr mean/spread, modulation
 BASE_DIM = 14   # the settings predictor (and its rules) use only these
-NUM_CLASSES = 9  # 0 Vocal, 1 Drums, 2 Bass, 3 Bus, 4 Guitar, 5 Keys, 6 Synth, 7 Strings, 8 Horns
+NUM_CLASSES = 12  # 0 Vocal, 1 Drums, 2 Bass, 3 Bus, 4 Guitar, 5 Keys, 6 Synth, 7 Strings, 8 Horns, 9 Organ, 10 Pad, 11 Woodwinds
 CLS_H = 64
 REG_IN = BASE_DIM + NUM_CLASSES
 REG_H1 = 40
@@ -188,6 +188,51 @@ def rule_targets(cls: int, feats: list[float]) -> list[float]:
         range_db = clamp(9.0 + 0.15 * spread, 8.0, 14.0)
         sc_lpf = 20000.0
         sc_shelf_db = clamp((high_ratio - 0.08) * 25.0, 0.0, 3.0)
+    elif cls == 9:  # ORGAN: sustained chords; steady Opto levelling, slow enough that the swell pedal still works
+        target_gr = clamp(2.0 + 0.10 * spread + 0.05 * (crest - 10.0), 1.5, 3.8)
+        ratio = clamp(2.2 + 0.06 * spread, 2.0, 3.2)
+        attack_ms = clamp(20.0 + 0.8 * (crest - 10.0), 12.0, 35.0)
+        release_ms = clamp(200.0 - 10.0 * trans_density, 140.0, 260.0)
+        knee_db = clamp(10.0 + 0.2 * spread, 9.0, 14.0)
+        sc_hpf = clamp(70.0 + 120.0 * sub_ratio, 70.0, 130.0)  # keeps pedal notes from pumping the chords
+        lookahead_ms = 1.0
+        stereo_link = clamp(0.95 - 0.30 * stereo_w, 0.80, 0.95)
+        hold_ms = 0.0
+        rms_mix = 0.45
+        rms_len = 55.0
+        range_db = clamp(6.5 + 0.12 * spread, 6.0, 10.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = 0.0
+    elif cls == 10:  # PAD: barely moving, wide; very gentle glue with a long RMS so it never breathes
+        target_gr = clamp(1.6 + 0.08 * spread, 1.5, 3.0)
+        ratio = clamp(1.8 + 0.05 * spread, 1.6, 2.6)
+        attack_ms = clamp(30.0 + 1.0 * (crest - 9.0), 20.0, 50.0)
+        release_ms = clamp(260.0 - 12.0 * trans_density, 180.0, 320.0)
+        knee_db = clamp(12.0 + 0.2 * spread, 11.0, 15.0)
+        sc_hpf = clamp(90.0 + 120.0 * sub_ratio, 90.0, 150.0)
+        lookahead_ms = 1.5
+        stereo_link = clamp(0.90 - 0.40 * stereo_w, 0.65, 0.90)
+        hold_ms = 0.0
+        rms_mix = 0.60
+        rms_len = 75.0
+        range_db = clamp(5.0 + 0.10 * spread, 4.5, 8.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = 0.0
+    elif cls == 11:  # WOODWINDS: sax, flute, clarinet: dynamic, breathy lines; Opto evening, breath eased by the shelf
+        target_gr = clamp(3.2 + 0.16 * spread + 0.08 * (crest - 10.0), 2.8, 6.0)
+        ratio = clamp(3.0 + 0.12 * spread, 3.0, 4.8)
+        attack_ms = clamp(10.0 - 0.4 * (attack_sharp - 4.0), 6.0, 15.0)
+        release_ms = clamp(150.0 - 9.0 * trans_density, 100.0, 180.0)
+        knee_db = clamp(8.0 + 0.2 * spread, 7.0, 12.0)
+        sc_hpf = clamp(100.0 + 150.0 * sub_ratio, 100.0, 160.0)
+        lookahead_ms = 1.5
+        stereo_link = 1.00
+        hold_ms = 0.0
+        rms_mix = 0.32
+        rms_len = 30.0
+        range_db = clamp(8.5 + 0.15 * spread, 8.0, 13.0)
+        sc_lpf = 20000.0
+        sc_shelf_db = clamp((high_ratio - 0.06) * 30.0, 0.0, 3.0)
     else:  # BUS / MIX: gentle glue + musical RMS detector + tight 4..8 dB Range safety cap
         target_gr = clamp(2.0 + 0.20 * spread + 0.08 * (crest - 7.0), 1.8, 4.2)
         ratio = clamp(1.6 + 0.10 * spread, 1.5, 2.6)
@@ -334,7 +379,7 @@ def main() -> None:
     if args.data:
         train_raw, val_raw = load_real(args.data, rng)
         print(f"Real data: {len(train_raw)} training windows, {len(val_raw)} held-out windows (test songs)")
-        cls_steps, reg_steps = 12000, 2200
+        cls_steps, reg_steps = 16000, 4400  # 12 classes: more steps so the settings net still matches its rules
     else:
         # Synthetic fallback only invents the original 4 sources.
         train_raw = [sample_example(rng, i % 4) for i in range(2400)]
@@ -376,7 +421,7 @@ def main() -> None:
     def balanced_batch(n: int):
         return [rng.choice(by_class[i % NUM_CLASSES]) for i in range(n) if by_class[i % NUM_CLASSES]]
 
-    batch_size = 54  # 6 per class
+    batch_size = 60  # 5 per class
     for step in range(1, cls_steps + 1):
         cls_w1.zero_grad(); cls_b1.zero_grad(); cls_w2.zero_grad(); cls_b2.zero_grad()
         batch = balanced_batch(batch_size)
@@ -438,7 +483,7 @@ def main() -> None:
         confusion[y][max(range(NUM_CLASSES), key=lambda c: p[c])] += 1
     correct = sum(confusion[c][c] for c in range(NUM_CLASSES))
     print(f"Classifier validation accuracy: {correct}/{len(val_data)} ({100.0 * correct / len(val_data):.1f}%)")
-    names = ["Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns"]
+    names = ["Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns", "Organ", "Pad", "Wind"]
     print("  truth \\ pred " + "".join(f"{n:>8}" for n in names))
     for c in range(NUM_CLASSES):
         print(f"  {names[c]:<12}" + "".join(f"{v:>8}" for v in confusion[c]))

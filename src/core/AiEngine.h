@@ -18,13 +18,38 @@ enum class SourceProfile : int
     Bass = 3,
     Bus = 4,
     Guitar = 5,
-    Keys = 6,    // piano, organ, mallets
-    Synth = 7,   // leads and pads
+    Keys = 6,      // piano, mallets
+    Synth = 7,     // synth leads
     Strings = 8,
-    Horns = 9    // brass and woodwinds
+    Horns = 9,     // brass
+    Organ = 10,
+    Pad = 11,      // synth pads
+    Woodwinds = 12 // sax, flute, clarinet
 };
 
-constexpr int kNumProfiles = 9; // detectable sources (everything but Auto)
+constexpr int kNumProfiles = 12; // detectable sources (everything but Auto)
+
+enum class AiGoal : int
+{
+    Balanced    = 0,
+    Transparent = 1,
+    Punchy      = 2,
+    Warm        = 3,
+    Glue        = 4
+};
+
+inline const char* goalName (AiGoal g)
+{
+    switch (g)
+    {
+        case AiGoal::Balanced:    return "Balanced";
+        case AiGoal::Transparent: return "Transparent";
+        case AiGoal::Punchy:      return "Punchy";
+        case AiGoal::Warm:        return "Warm";
+        case AiGoal::Glue:        return "Glue";
+    }
+    return "Balanced";
+}
 
 inline const char* profileName (SourceProfile p)
 {
@@ -40,6 +65,9 @@ inline const char* profileName (SourceProfile p)
         case SourceProfile::Synth:   return "Synth";
         case SourceProfile::Strings: return "Strings";
         case SourceProfile::Horns:   return "Horns";
+        case SourceProfile::Organ:     return "Organ";
+        case SourceProfile::Pad:       return "Pad";
+        case SourceProfile::Woodwinds: return "Woodwinds";
     }
     return "Auto";
 }
@@ -57,6 +85,7 @@ struct AiPrediction
     bool smartDucking = false; // true when learned from an External Sidechain trigger
     float thresholdTrimDb = 0.0f;  // correction found by testing the settings on the learned audio itself
     float measuredGrDb = -1.0f;    // compression those settings really gave on that audio (-1 = not tested)
+    AiGoal goal = AiGoal::Balanced;
 };
 
 struct AutoRideOffsets
@@ -72,7 +101,7 @@ struct AutoRideOffsets
 
 /** v0.2 Embedded neural inference engine:
     - Option A (`predictSmartLearn`): 15-second Smart Learn predicting threshold, ratio, attack,
-      release, knee, SC HPF, lookahead, stereo link, character style (Clean/VCA/Opto/FET),
+      release, knee, SC HPF, lookahead, stereo link, character style (all 7, incl. Mastering / Punch / Vari-Mu),
       and soft clipper — plus dedicated Smart Ducking when External Sidechain is active.
     - Option C (`updateAutoRide`): continuous live dynamics rider with instant silence freeze. */
 class AiEngine
@@ -82,9 +111,11 @@ public:
                                            SourceProfile selectedProfile,
                                            float intensity = 1.0f,
                                            bool autoMakeup = true,
-                                           bool extSidechain = false);
+                                           bool extSidechain = false,
+                                           AiGoal goal = AiGoal::Balanced);
 
-    static CompParams applyIntensity (const AiPrediction& base, float intensity, bool autoMakeup);
+    static CompParams applyIntensity (const AiPrediction& base, float intensity, bool autoMakeup,
+                                      AiGoal goal = AiGoal::Balanced);
 
     /** Plays `numSamples` of learned audio through the real compressor and nudges the threshold until the
         compression on loud parts matches what Smart Learn aimed for (instead of trusting the level estimate). */
