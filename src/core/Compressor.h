@@ -11,13 +11,14 @@ namespace justcomp
 /** Seven distinct analog/digital compression character topologies. */
 enum class CompStyle : int
 {
-    Clean     = 0, // Transparent modern mastering/bus with subtle upward micro-detail
-    Vca       = 1, // Punchy console VCA (firm threshold snap, LF-weighted odd-order transformer warmth)
-    Opto      = 2, // Tube-optical T4B leveler (3-stage LDR memory release, HF photocell weight, silky wide knee, 2nd-order tube warmth)
-    Fet       = 3, // Aggressive 1176-style FET (ultra-fast peak grab, high-over ratio bite, asymmetric harmonic grit)
+    Clean = 0, // Transparent modern mastering/bus with subtle upward micro-detail
+    Vca = 1,   // Punchy console VCA (firm threshold snap, LF-weighted odd-order transformer warmth)
+    Opto =
+        2, // Tube-optical T4B leveler (3-stage LDR memory release, HF photocell weight, silky wide knee, 2nd-order tube warmth)
+    Fet = 3,       // Aggressive 1176-style FET (ultra-fast peak grab, high-over ratio bite, asymmetric harmonic grit)
     Mastering = 4, // Bit-pure mastering dynamics (dual peak/RMS crest-controlled release, 120 Hz side HPF in L/R)
-    Punch     = 5, // Console/bus punch (S-curve transient attack onset + crisp odd-order warmth)
-    VariMu    = 6  // Variable-mu tube (ratio rises with level, very wide knee, slow bloom, 2nd-order tube warmth)
+    Punch = 5,     // Console/bus punch (S-curve transient attack onset + crisp odd-order warmth)
+    VariMu = 6     // Variable-mu tube (ratio rises with level, very wide knee, slow bloom, 2nd-order tube warmth)
 };
 
 constexpr int kNumStyles = 7;
@@ -26,13 +27,20 @@ inline const char* styleName (CompStyle s)
 {
     switch (s)
     {
-        case CompStyle::Clean:     return "Clean";
-        case CompStyle::Vca:       return "VCA";
-        case CompStyle::Opto:      return "Opto";
-        case CompStyle::Fet:       return "FET";
-        case CompStyle::Mastering: return "Mastering";
-        case CompStyle::Punch:     return "Punch";
-        case CompStyle::VariMu:    return "Vari-Mu";
+    case CompStyle::Clean:
+        return "Clean";
+    case CompStyle::Vca:
+        return "VCA";
+    case CompStyle::Opto:
+        return "Opto";
+    case CompStyle::Fet:
+        return "FET";
+    case CompStyle::Mastering:
+        return "Mastering";
+    case CompStyle::Punch:
+        return "Punch";
+    case CompStyle::VariMu:
+        return "Vari-Mu";
     }
     return "VCA";
 }
@@ -41,21 +49,26 @@ inline const char* styleName (CompStyle s)
 enum class CompMode : int
 {
     Compress = 0, // downward compression above threshold
-    Expand   = 1, // downward expansion / gating below threshold
-    Upward   = 2, // upward compression: lifts quiet material below threshold
-    Inflate  = 3, // upward expansion: pushes peaks above threshold further up (punch)
-    Shape    = 4  // two-sided: compresses above and lifts below threshold (dense, "squash both ways")
+    Expand = 1,   // downward expansion / gating below threshold
+    Upward = 2,   // upward compression: lifts quiet material below threshold
+    Inflate = 3,  // upward expansion: pushes peaks above threshold further up (punch)
+    Shape = 4     // two-sided: compresses above and lifts below threshold (dense, "squash both ways")
 };
 
 inline const char* modeName (CompMode m)
 {
     switch (m)
     {
-        case CompMode::Compress: return "Compress";
-        case CompMode::Expand:   return "Expand";
-        case CompMode::Upward:   return "Upward";
-        case CompMode::Inflate:  return "Inflate";
-        case CompMode::Shape:    return "Shape";
+    case CompMode::Compress:
+        return "Compress";
+    case CompMode::Expand:
+        return "Expand";
+    case CompMode::Upward:
+        return "Upward";
+    case CompMode::Inflate:
+        return "Inflate";
+    case CompMode::Shape:
+        return "Shape";
     }
     return "Compress";
 }
@@ -73,10 +86,14 @@ inline const char* stereoModeName (StereoMode m)
 {
     switch (m)
     {
-        case StereoMode::LR:       return "L/R";
-        case StereoMode::MS:       return "M/S";
-        case StereoMode::MidOnly:  return "MID ONLY";
-        case StereoMode::SideOnly: return "SIDE ONLY";
+    case StereoMode::LR:
+        return "L/R";
+    case StereoMode::MS:
+        return "M/S";
+    case StereoMode::MidOnly:
+        return "MID ONLY";
+    case StereoMode::SideOnly:
+        return "SIDE ONLY";
     }
     return "L/R";
 }
@@ -84,10 +101,10 @@ inline const char* stereoModeName (StereoMode m)
 /** Flavor of the Drive (character) saturation stage. */
 enum class Character : int
 {
-    Tube = 0,        // asymmetric triode: mostly 2nd harmonic
-    Diode = 1,       // hard asymmetric diode clip: rich even + odd
-    Tape = 2,        // symmetric soft tanh: smooth odd harmonics
-    Transformer = 3  // saturates the lows only (core saturation), highs stay clean
+    Tube = 0,       // asymmetric triode: mostly 2nd harmonic
+    Diode = 1,      // hard asymmetric diode clip: rich even + odd
+    Tape = 2,       // symmetric soft tanh: smooth odd harmonics
+    Transformer = 3 // saturates the lows only (core saturation), highs stay clean
 };
 
 constexpr int kNumCharacters = 4;
@@ -102,16 +119,16 @@ enum class ListenMode : int
 
 struct CompParams
 {
-    float thresholdDb = -18.0f;  // [-60, 0] dB
-    float ratio = 4.0f;          // [1, 100] : 1 (>= 99.5 = infinity:1 brickwall)
-    float attackMs = 10.0f;      // [0.01, 250] ms
-    float releaseMs = 120.0f;    // [5, 2500] ms
-    float kneeDb = 6.0f;         // [0, 60] dB
-    float scHpfHz = 60.0f;       // [20, 400] Hz (<= 20.5 Hz bypasses sidechain HPF)
-    float inputGainDb = 0.0f;    // [-24, 24] dB pre-compressor input trim
-    float makeupDb = 0.0f;       // [-12, 24] dB manual makeup / trim
-    float outputGainDb = 0.0f;   // [-24, 24] dB post-mix output trim
-    float mix = 1.0f;            // [0, 1] dry/wet
+    float thresholdDb = -18.0f; // [-60, 0] dB
+    float ratio = 4.0f;         // [1, 100] : 1 (>= 99.5 = infinity:1 brickwall)
+    float attackMs = 10.0f;     // [0.01, 250] ms
+    float releaseMs = 120.0f;   // [5, 2500] ms
+    float kneeDb = 6.0f;        // [0, 60] dB
+    float scHpfHz = 60.0f;      // [20, 400] Hz (<= 20.5 Hz bypasses sidechain HPF)
+    float inputGainDb = 0.0f;   // [-24, 24] dB pre-compressor input trim
+    float makeupDb = 0.0f;      // [-12, 24] dB manual makeup / trim
+    float outputGainDb = 0.0f;  // [-24, 24] dB post-mix output trim
+    float mix = 1.0f;           // [0, 1] dry/wet
 
     // v0.2 Pro DSP capabilities
     CompStyle style = CompStyle::Vca;
@@ -127,49 +144,50 @@ struct CompParams
 
     // v0.3 detector & monitoring
     CompMode mode = CompMode::Compress;
-    float holdMs = 0.0f;         // [0, 500] ms hold before release starts
-    float rangeDb = 48.0f;       // [0, 48] dB max gain change (48 = unlimited cut; boosts are always capped at 24 dB)
-    float rmsMix = 0.0f;         // [0, 1] blend of a long RMS detector into the style's own detector
-    float rmsLengthMs = 30.0f;   // [1, 300] ms RMS window for rmsMix
-    float scGainDb = 0.0f;       // [-24, 24] dB detector input gain (after the sidechain EQ)
-    float floorDb = -72.0f;      // [-96, -30] dBFS: Upward/Shape lift fades out below floor+12 dB so hiss is never lifted
-    float scLpfHz = 20000.0f;    // [1000, 20000] Hz (>= 19.5 kHz bypasses sidechain LPF)
-    float scBellHz = 3000.0f;    // [100, 12000] Hz sidechain bell centre
-    float scBellDb = 0.0f;       // [-18, 18] dB sidechain bell gain (0 = off)
-    float scBellQ = 1.2f;        // [0.3, 8] bell bandwidth
-    int scHpfSlope = 0;          // 0 = 12, 1 = 24, 2 = 48 dB/oct (Butterworth cascade)
-    int scLpfSlope = 0;          // 0 = 12, 1 = 24, 2 = 48 dB/oct
-    float scBell2Hz = 1000.0f;   // [40, 16000] Hz second bell
-    float scBell2Db = 0.0f;      // [-18, 18] dB (0 = off)
-    float scBell2Q = 1.2f;       // [0.3, 8]
-    float scShelfHz = 8000.0f;   // [1000, 16000] Hz high shelf corner
-    float scShelfDb = 0.0f;      // [-18, 18] dB (0 = off)
-    bool midSide = false;        // legacy convenience flag; synced with stereoMode when set
+    float holdMs = 0.0f;       // [0, 500] ms hold before release starts
+    float rangeDb = 48.0f;     // [0, 48] dB max gain change (48 = unlimited cut; boosts are always capped at 24 dB)
+    float rmsMix = 0.0f;       // [0, 1] blend of a long RMS detector into the style's own detector
+    float rmsLengthMs = 30.0f; // [1, 300] ms RMS window for rmsMix
+    float scGainDb = 0.0f;     // [-24, 24] dB detector input gain (after the sidechain EQ)
+    float floorDb = -72.0f;    // [-96, -30] dBFS: Upward/Shape lift fades out below floor+12 dB so hiss is never lifted
+    float scLpfHz = 20000.0f;  // [1000, 20000] Hz (>= 19.5 kHz bypasses sidechain LPF)
+    float scBellHz = 3000.0f;  // [100, 12000] Hz sidechain bell centre
+    float scBellDb = 0.0f;     // [-18, 18] dB sidechain bell gain (0 = off)
+    float scBellQ = 1.2f;      // [0.3, 8] bell bandwidth
+    int scHpfSlope = 0;        // 0 = 12, 1 = 24, 2 = 48 dB/oct (Butterworth cascade)
+    int scLpfSlope = 0;        // 0 = 12, 1 = 24, 2 = 48 dB/oct
+    float scBell2Hz = 1000.0f; // [40, 16000] Hz second bell
+    float scBell2Db = 0.0f;    // [-18, 18] dB (0 = off)
+    float scBell2Q = 1.2f;     // [0.3, 8]
+    float scShelfHz = 8000.0f; // [1000, 16000] Hz high shelf corner
+    float scShelfDb = 0.0f;    // [-18, 18] dB (0 = off)
+    bool midSide = false;      // legacy convenience flag; synced with stereoMode when set
     StereoMode stereoMode = StereoMode::LR;
     ListenMode listen = ListenMode::Output;
 
     // Pro flagship capabilities: program-dependent Auto-Release, Feedback detector, Spectral taming/ducking, Min-Phase OS
-    bool autoRelease = false;    // dual peak/RMS program-dependent release across all styles
-    bool feedback = false;       // route compressed output back into detector (classic hardware topology)
-    float spectral = 0.0f;       // [0, 1] 16-band complementary zero-latency dynamic taming / spectral ducking
-    bool minPhaseOs = false;     // true = 0-latency minimum-phase polyphase IIR oversampling, false = linear-phase FIR
+    bool autoRelease = false; // dual peak/RMS program-dependent release across all styles
+    bool feedback = false;    // route compressed output back into detector (classic hardware topology)
+    float spectral = 0.0f;    // [0, 1] 16-band complementary zero-latency dynamic taming / spectral ducking
+    bool minPhaseOs = false;  // true = 0-latency minimum-phase polyphase IIR oversampling, false = linear-phase FIR
 
     // Character drive stage
-    float driveDb = 0.0f;        // [0, 24] dB drive into the saturator (0 = off); small signals stay at unity gain
+    float driveDb = 0.0f; // [0, 24] dB drive into the saturator (0 = off); small signals stay at unity gain
     Character character = Character::Tube;
-    bool drivePre = false;       // true = before the compressor's gain stage, false = after makeup (before the clipper)
-    bool truePeakCeiling = false; // with Soft Clip: 4x true-peak limiter holds inter-sample peaks at the ceiling (+22 samples latency)
+    bool drivePre = false; // true = before the compressor's gain stage, false = after makeup (before the clipper)
+    bool truePeakCeiling =
+        false; // with Soft Clip: 4x true-peak limiter holds inter-sample peaks at the ceiling (+22 samples latency)
 
     // Spectral engine controls
-    float specLowHz = 20.0f;     // [20, 2000] Hz: bands below are left alone
-    float specHighHz = 20000.0f; // [1000, 20000] Hz: bands above are left alone
-    float specTiltDb = 0.0f;     // [-3, 3] dB/oct detector tilt (+ = treat the highs harder)
+    float specLowHz = 20.0f;      // [20, 2000] Hz: bands below are left alone
+    float specHighHz = 20000.0f;  // [1000, 20000] Hz: bands above are left alone
+    float specTiltDb = 0.0f;      // [-3, 3] dB/oct detector tilt (+ = treat the highs harder)
     float specSelectivity = 0.5f; // [0, 1] 0 = broad, gentle; 1 = only narrow resonances, narrow cuts
 
     // Mastering style / Auto-Release ballistics (0 = derived from Release)
-    float peakReleaseMs = 0.0f;  // [0, 1000] ms fast (transient) release stage
-    float rmsReleaseMs = 0.0f;   // [0, 5000] ms slow (sustained) release stage
-    float crestDb = 7.2f;        // [2, 20] dB: crest factor above which the fast stage takes over
+    float peakReleaseMs = 0.0f; // [0, 1000] ms fast (transient) release stage
+    float rmsReleaseMs = 0.0f;  // [0, 5000] ms slow (sustained) release stage
+    float crestDb = 7.2f;       // [2, 20] dB: crest factor above which the fast stage takes over
 };
 
 struct BlockMeters
@@ -201,10 +219,10 @@ struct BlockMeters
 class Compressor
 {
 public:
-    static constexpr int kMaxScSections = 11; // 4 (HPF 48 dB/oct) + 4 (LPF) + bell + bell 2 + shelf
+    static constexpr int kMaxScSections = 11;         // 4 (HPF 48 dB/oct) + 4 (LPF) + bell + bell 2 + shelf
     static constexpr double kMaxLookaheadSec = 0.022; // 22 ms buffer ceiling (20 ms max lookahead)
     static constexpr int kSpectralBands = 16;
-    static constexpr int kMaxSurroundCh = 10; // up to 7.1.2 Atmos
+    static constexpr int kMaxSurroundCh = 10;    // up to 7.1.2 Atmos
     static constexpr int kTpLimiterLatency = 22; // true-peak ceiling lookahead (samples)
 
     void prepare (double sampleRate, int maxChannels = 2);
@@ -226,8 +244,8 @@ public:
     static const std::array<double, 16>& spectralBandCentres();
 
     /** Process stereo audio in-place, optionally triggered by an external sidechain or MIDI trigger buffer. */
-    BlockMeters process (float* left, float* right, std::size_t numSamples,
-                         const float* extScLeft = nullptr, const float* extScRight = nullptr);
+    BlockMeters process (float* left, float* right, std::size_t numSamples, const float* extScLeft = nullptr,
+                         const float* extScRight = nullptr);
 
     /** Process multi-channel audio (mono..7.1.2 surround) in-place. `lfeChannel` (or -1) is excluded from
         the linked detector and the loudness meter, and compressed by its own detector only. */
@@ -275,7 +293,7 @@ private:
 
     struct DoubleSvf
     {
-        SvfCoeffs c {};
+        SvfCoeffs c{};
         double ic1eq = 0.0, ic2eq = 0.0;
         void reset() { ic1eq = ic2eq = 0.0; }
         double process (double v0) noexcept
@@ -292,51 +310,55 @@ private:
     /** 4x ITU-R BS.1770-4 polyphase FIR true-peak detector (48 taps = 4 phases x 12 taps). */
     struct TruePeakChannel
     {
-        std::array<float, 12> hist {};
+        std::array<float, 12> hist{};
         int pos = 0;
-        void reset() { hist.fill (0.0f); pos = 0; }
+        void reset()
+        {
+            hist.fill (0.0f);
+            pos = 0;
+        }
         float processSample (float x) noexcept;
     };
 
     /** Per-channel state of the analog component models (gain cell, tube stage, output transformer). */
     struct AnalogState
     {
-        float cellPrev = 0.0f;               // gain-cell ADAA memory
+        float cellPrev = 0.0f;                   // gain-cell ADAA memory
         float tubePrevW = 0.0f, tubeBias = 0.0f; // tube grid voltage (ADAA) and grid-leak bias sag
-        float phi = 0.0f, play = 0.0f;       // transformer core flux and hysteresis (play operator)
-        float dcX = 0.0f, dcY = 0.0f;        // coupling-capacitor DC block
+        float phi = 0.0f, play = 0.0f;           // transformer core flux and hysteresis (play operator)
+        float dcX = 0.0f, dcY = 0.0f;            // coupling-capacitor DC block
     };
 
     struct ChannelEnvelope
     {
         float peakHold = 0.0f;
         float rmsSq = 0.0f;
-        float longRmsSq = 0.0f;    // user RMS window (rmsLengthMs)
+        float longRmsSq = 0.0f; // user RMS window (rmsLengthMs)
         float fastGrDb = 0.0f;
         float slowGrDb = 0.0f;
-        float optoTailGrDb = 0.0f; // 3rd long LDR release stage (~2.5 s)
-        float optoMemory = 0.0f;   // charges under sustained compression in Opto mode
-        float optoDetLp = 0.0f;    // Opto photocell HF emphasis 1-pole state
-        float punchOnset = 0.0f;   // Punch S-curve transient onset hold-off state
+        float optoTailGrDb = 0.0f;  // 3rd long LDR release stage (~2.5 s)
+        float optoMemory = 0.0f;    // charges under sustained compression in Opto mode
+        float optoDetLp = 0.0f;     // Opto photocell HF emphasis 1-pole state
+        float punchOnset = 0.0f;    // Punch S-curve transient onset hold-off state
         float autoRelCharge = 0.0f; // program-dependent / Mastering crest release inertia
-        float fbPrevOut = 0.0f;    // z^-1 compressed sample for true feedback topology
-        AnalogState colour {};     // style colour chain
-        AnalogState driveAn {};    // Drive stage Tube / Transformer models
-        float clipPrevX = 0.0f;    // ADAA state for output soft clipper
-        float drivePrevU = 0.0f;   // ADAA state for the drive stage (pre-scaled domain)
+        float fbPrevOut = 0.0f;     // z^-1 compressed sample for true feedback topology
+        AnalogState colour{};       // style colour chain
+        AnalogState driveAn{};      // Drive stage Tube / Transformer models
+        float clipPrevX = 0.0f;     // ADAA state for output soft clipper
+        float drivePrevU = 0.0f;    // ADAA state for the drive stage (pre-scaled domain)
         float driveDcX = 0.0f, driveDcY = 0.0f;
-        int holdLeft = 0;          // samples left before release may start
+        int holdLeft = 0; // samples left before release may start
 
         void reset() { *this = {}; }
     };
 
     struct SpectralChannel
     {
-        std::array<double, kSpectralBands> detIc1 {};
-        std::array<double, kSpectralBands> detIc2 {};
-        std::array<DoubleSvf, kSpectralBands> eqSvf {};
-        std::array<float, kSpectralBands> envSq {};
-        std::array<float, kSpectralBands> gainLin {};
+        std::array<double, kSpectralBands> detIc1{};
+        std::array<double, kSpectralBands> detIc2{};
+        std::array<DoubleSvf, kSpectralBands> eqSvf{};
+        std::array<float, kSpectralBands> envSq{};
+        std::array<float, kSpectralBands> gainLin{};
 
         void reset (const std::array<SvfCoeffs, kSpectralBands>& unityEq)
         {
@@ -358,11 +380,11 @@ private:
     struct TruePeakLimiter
     {
         static constexpr int kTaps = 16, kSmooth = 8, kWindow = kSmooth + kTaps - 1, kRing = 32;
-        std::array<std::array<float, kTaps>, kMaxSurroundCh> hist {};
+        std::array<std::array<float, kTaps>, kMaxSurroundCh> hist{};
         int histPos = 0;
-        std::array<std::array<float, kRing>, kMaxSurroundCh> delay {};
-        std::array<float, kRing> req {};
-        std::array<float, kSmooth> held {};
+        std::array<std::array<float, kRing>, kMaxSurroundCh> delay{};
+        std::array<float, kRing> req{};
+        std::array<float, kSmooth> held{};
         float heldSum = (float) kSmooth, relState = 1.0f;
         int pos = 0, heldPos = 0;
         void reset();
@@ -372,31 +394,36 @@ private:
 
     struct SurroundChannel
     {
-        ChannelEnvelope env {};
-        std::array<DoubleSvf, kMaxScSections> scSec {};
+        ChannelEnvelope env{};
+        std::array<DoubleSvf, kMaxScSections> scSec{};
         std::vector<float> lookDelay;
         std::vector<float> scLookDelay;
         std::vector<float> dryAlign;
-        TruePeakChannel tp {};
-        Biquad kwFinalShelf {}, kwFinalHp {};
-        Biquad kwInShelf {}, kwInHp {}, kwOutShelf {}, kwOutHp {};
-        SpectralChannel spec {};
+        TruePeakChannel tp{};
+        Biquad kwFinalShelf{}, kwFinalHp{};
+        Biquad kwInShelf{}, kwInHp{}, kwOutShelf{}, kwOutHp{};
+        SpectralChannel spec{};
         float specGrCache = 0.0f;
-        std::array<DoubleSvf, kMaxScSections> specScSec {};
+        std::array<DoubleSvf, kMaxScSections> specScSec{};
         void resetState (const std::array<SvfCoeffs, kSpectralBands>& unityEq)
         {
             env.reset();
             spec.reset (unityEq);
             specGrCache = 0.0f;
-            for (auto& s : specScSec) s.reset();
-            for (auto& s : scSec) s.reset();
+            for (auto& s : specScSec)
+                s.reset();
+            for (auto& s : scSec)
+                s.reset();
             std::fill (lookDelay.begin(), lookDelay.end(), 0.0f);
             std::fill (scLookDelay.begin(), scLookDelay.end(), 0.0f);
             std::fill (dryAlign.begin(), dryAlign.end(), 0.0f);
             tp.reset();
             kwFinalShelf.reset();
             kwFinalHp.reset();
-            kwInShelf.reset(); kwInHp.reset(); kwOutShelf.reset(); kwOutHp.reset();
+            kwInShelf.reset();
+            kwInHp.reset();
+            kwOutShelf.reset();
+            kwOutHp.reset();
         }
     };
 
@@ -404,31 +431,31 @@ private:
     void updateSidechainFilters (double effectiveSr);
     static int designSidechain (const CompParams& p, double rate, std::array<SvfCoeffs, kMaxScSections>& out);
     void setupLufsFilters (double baseSr);
-    void processSingleSampleAtRate (float dryL, float dryR, float scInL, float scInR,
-                                    double rate, float& wetL, float& wetR,
-                                    float& detDbOut, float& grDbOutL, float& grDbOutR,
-                                    float& scOutL, float& scOutR, bool extDuckSpectralActive);
-    float processSpectralStereo (float& xL, float& xR, float scL, float scR,
-                                 bool extSpectralDuck, bool updateTargets, float& grL, float& grR) noexcept;
+    void processSingleSampleAtRate (float dryL, float dryR, float scInL, float scInR, double rate, float& wetL,
+                                    float& wetR, float& detDbOut, float& grDbOutL, float& grDbOutR, float& scOutL,
+                                    float& scOutR, bool extDuckSpectralActive);
+    float processSpectralStereo (float& xL, float& xR, float scL, float scR, bool extSpectralDuck, bool updateTargets,
+                                 float& grL, float& grR) noexcept;
     void spectralDetect (SpectralChannel& sp, double detIn, bool extSpectralDuck) noexcept;
     float spectralUpdateTargets (SpectralChannel& sp, bool extSpectralDuck) noexcept;
     static float spectralApply (SpectralChannel& sp, float x) noexcept;
     void updateSpectralWeights();
     float driveStage (float x, ChannelEnvelope& e, bool useAdaa) noexcept;
     static float gainCell (float x, float cellAmount, float c2, float c3, AnalogState& st, bool useAdaa) noexcept;
-    float tubeStage (float x, AnalogState& st, float kT, float kPos, float kNeg, float sag, bool useAdaa) const noexcept;
+    float tubeStage (float x, AnalogState& st, float kT, float kPos, float kNeg, float sag,
+                     bool useAdaa) const noexcept;
     float transformer (float x, AnalogState& st, float core, float hyst) const noexcept;
     float dcBlock (float x, AnalogState& st) const noexcept;
     static float fetAttenuator (float x, float gain) noexcept;
-    float computeDynamicGrSample (int ch, ChannelEnvelope& e, float detDb, float rmsLin,
-                                  const CompParams& curve, int holdSamples, bool fbActive, float fbSlopeScale) noexcept;
+    float computeDynamicGrSample (int ch, ChannelEnvelope& e, float detDb, float rmsLin, const CompParams& curve,
+                                  int holdSamples, bool fbActive, float fbSlopeScale) noexcept;
     float saturateStyle (float x, int ch, ChannelEnvelope& e, CompStyle style, float grDb, bool useAdaa) noexcept;
     float softClipAdaa (float x, ChannelEnvelope& e, float ceilingDb) noexcept;
 
     double sr = 48000.0;
     float paramSmoothCoeff = 0.99f;
 
-    CompParams target {};
+    CompParams target{};
     float sThresholdDb = -18.0f;
     float sRatio = 4.0f;
     float sAttackMs = 10.0f;
@@ -443,8 +470,8 @@ private:
     float sSpectral = 0.0f;
     float sBypassMix = 1.0f;
     float sDriveDb = 0.0f;
-    float driveK = 0.0f;            // per-sample drive scale (0 = stage off)
-    bool midiKeyActive = false;     // MIDI trigger is keying the detector this block (skips the SC EQ)
+    float driveK = 0.0f;        // per-sample drive scale (0 = stage off)
+    bool midiKeyActive = false; // MIDI trigger is keying the detector this block (skips the SC EQ)
 
     float cachedAttackMs = -1.0f, cachedReleaseMs = -1.0f;
     double cachedBallisticsRate = -1.0;
@@ -464,24 +491,24 @@ private:
     float crestThresholdLin = 2.29f;
     float driveDcAlpha = 0.9993f, tpRelCoeff = 0.9995f;
     float xfLeak = 0.9996f, xfInt = 0.005f, tubeRel = 0.9999f, tubeCharge = 0.04f; // analog model rate coefficients
-    std::array<float, kSpectralBands> specDetWeight {}, specCutWeight {};
+    std::array<float, kSpectralBands> specDetWeight{}, specCutWeight{};
     float specPokeOffsetDb = 2.5f, specEqKScale = 1.0f;
-    CompParams specWeightsFor {};
+    CompParams specWeightsFor{};
     bool specWeightsValid = false;
-    std::array<double, kSpectralBands> specBaseG {};
-    std::array<SvfCoeffs, kSpectralBands> specDetCoeffs {};
-    std::array<SvfCoeffs, kSpectralBands> specUnityEqCoeffs {};
+    std::array<double, kSpectralBands> specBaseG{};
+    std::array<SvfCoeffs, kSpectralBands> specDetCoeffs{};
+    std::array<SvfCoeffs, kSpectralBands> specUnityEqCoeffs{};
     int specControlCounter = 0;
-    std::array<float, 2> cachedSpecGr { 0.0f, 0.0f };
+    std::array<float, 2> cachedSpecGr{ 0.0f, 0.0f };
 
     // Sidechain EQ: 64-bit Cytomic TPT SVF sections (HPF, LPF, 2 bells, high shelf); specScSec* is the same EQ at the
     // base rate for the external spectral-ducking detector.
     std::array<DoubleSvf, kMaxScSections> scSecL, scSecR, specScSecL, specScSecR;
-    std::array<SvfCoeffs, kMaxScSections> specScCoeffs {};
+    std::array<SvfCoeffs, kMaxScSections> specScCoeffs{};
     int specScSections = 0;
     double specScRate = -1.0;
     int scSections = 0;
-    CompParams scDesigned {};   // sidechain fields the current sections were designed for
+    CompParams scDesigned{}; // sidechain fields the current sections were designed for
     double lastScRate = -1.0;
     bool scEqNeedsUpdate (double rate) const;
 

@@ -10,20 +10,13 @@ namespace
 {
 constexpr float kMinLin = 1.0e-6f;
 
-inline float sqToDb (double meanSq)
-{
-    return (float) (10.0 * std::log10 (std::max (meanSq, 1.0e-12)));
-}
+inline float sqToDb (double meanSq) { return (float) (10.0 * std::log10 (std::max (meanSq, 1.0e-12))); }
 
-inline float linToDb (float lin)
-{
-    return 20.0f * std::log10 (std::max (lin, kMinLin));
-}
+inline float linToDb (float lin) { return 20.0f * std::log10 (std::max (lin, kMinLin)); }
 
 float percentileSorted (const std::vector<float>& sorted, float p)
 {
-    if (sorted.empty())
-        return -70.0f;
+    if (sorted.empty()) return -70.0f;
     const float idx = std::max (0.0f, std::min ((float) (sorted.size() - 1), p * (float) (sorted.size() - 1)));
     const std::size_t lo = (std::size_t) std::floor (idx);
     const std::size_t hi = std::min (sorted.size() - 1, lo + 1);
@@ -35,7 +28,7 @@ float percentileSorted (const std::vector<float>& sorted, float p)
 std::array<std::array<double, 5>, 2> kWeightingCoefficients (double fs)
 {
     // Exact ITU-R BS.1770-4 K-weighting derived for arbitrary sample rate.
-    std::array<std::array<double, 5>, 2> c {};
+    std::array<std::array<double, 5>, 2> c{};
     {
         const double G = 3.999843853973347, f0 = 1681.974450955533, Q = 0.7071752369554196;
         const double K = std::tan (std::numbers::pi * f0 / fs);
@@ -65,15 +58,21 @@ void FeatureAnalyzer::prepare (double sampleRate)
 void FeatureAnalyzer::setupFilters()
 {
     const auto kw = kWeightingCoefficients (sr);
-    auto setFromArray = [] (BiquadD& b, const std::array<double, 5>& a) {
-        b.b0 = a[0]; b.b1 = a[1]; b.b2 = a[2]; b.a1 = a[3]; b.a2 = a[4];
+    auto setFromArray = [] (BiquadD& b, const std::array<double, 5>& a)
+    {
+        b.b0 = a[0];
+        b.b1 = a[1];
+        b.b2 = a[2];
+        b.a1 = a[3];
+        b.a2 = a[4];
     };
     setFromArray (kwShelfL, kw[0]);
     setFromArray (kwShelfR, kw[0]);
     setFromArray (kwHpL, kw[1]);
     setFromArray (kwHpR, kw[1]);
 
-    auto makeLowPass = [this] (double fc) {
+    auto makeLowPass = [this] (double fc)
+    {
         BiquadD b;
         const double f = std::min (fc, 0.45 * sr);
         const double w0 = 2.0 * std::numbers::pi * f / sr;
@@ -86,7 +85,8 @@ void FeatureAnalyzer::setupFilters()
         b.a2 = (1.0 - alpha) / a0;
         return b;
     };
-    auto makeHighPass = [this] (double fc) {
+    auto makeHighPass = [this] (double fc)
+    {
         BiquadD b;
         const double f = std::min (fc, 0.45 * sr);
         const double w0 = 2.0 * std::numbers::pi * f / sr;
@@ -101,15 +101,20 @@ void FeatureAnalyzer::setupFilters()
     };
 
     // Octave band-passes (RBJ, 0 dB peak, Q = sqrt 2): 80, 160, 315, 630, 1250, 2500, 5000, 10000 Hz.
-    static constexpr double centres[SignalFeatures::kBands] { 80.0, 160.0, 315.0, 630.0, 1250.0, 2500.0, 5000.0, 10000.0 };
+    static constexpr double centres[SignalFeatures::kBands]{
+        80.0, 160.0, 315.0, 630.0, 1250.0, 2500.0, 5000.0, 10000.0
+    };
     for (std::size_t b = 0; b < SignalFeatures::kBands; ++b)
     {
         auto& f = bandFilters[b];
         const double w0 = 2.0 * std::numbers::pi * std::min (centres[b], 0.42 * sr) / sr;
         const double alpha = std::sin (w0) / (2.0 * std::numbers::sqrt2);
         const double a0 = 1.0 + alpha;
-        f.b0 = alpha / a0; f.b1 = 0.0; f.b2 = -alpha / a0;
-        f.a1 = -2.0 * std::cos (w0) / a0; f.a2 = (1.0 - alpha) / a0;
+        f.b0 = alpha / a0;
+        f.b1 = 0.0;
+        f.b2 = -alpha / a0;
+        f.a1 = -2.0 * std::cos (w0) / a0;
+        f.a2 = (1.0 - alpha) / a0;
     }
 
     lpSub = makeLowPass (150.0);
@@ -122,19 +127,23 @@ void FeatureAnalyzer::reset()
 {
     sampleCountInFrame = 0;
     current = {};
-    kwShelfL.reset(); kwShelfR.reset(); kwHpL.reset(); kwHpR.reset();
-    lpSub.reset(); bpMidHp.reset(); bpMidLp.reset(); hpHigh.reset();
-    for (auto& f : bandFilters) f.reset();
+    kwShelfL.reset();
+    kwShelfR.reset();
+    kwHpL.reset();
+    kwHpR.reset();
+    lpSub.reset();
+    bpMidHp.reset();
+    bpMidLp.reset();
+    hpHigh.reset();
+    for (auto& f : bandFilters)
+        f.reset();
     lastMid = 0.0;
     ringWrite = 0;
     ringFilled = 0;
     resetLearn();
 }
 
-void FeatureAnalyzer::resetLearn()
-{
-    learnFrames.clear();
-}
+void FeatureAnalyzer::resetLearn() { learnFrames.clear(); }
 
 int FeatureAnalyzer::pushSamples (const float* left, const float* right, std::size_t numSamples)
 {
@@ -190,14 +199,14 @@ void FeatureAnalyzer::commitFrame()
     current.highSq *= invN;
     current.midChanSq *= invN;
     current.sideChanSq *= invN;
-    for (auto& b : current.bandSq) b *= invN;
+    for (auto& b : current.bandSq)
+        b *= invN;
 
     ring[ringWrite] = current;
     ringWrite = (ringWrite + 1) % kRingSize;
     ringFilled = std::min (kRingSize, ringFilled + 1);
 
-    if (learnFrames.size() < kMaxLearnFrames && sqToDb (current.rawMeanSq) > -58.0f)
-        learnFrames.push_back (current);
+    if (learnFrames.size() < kMaxLearnFrames && sqToDb (current.rawMeanSq) > -58.0f) learnFrames.push_back (current);
 
     current = {};
     sampleCountInFrame = 0;
@@ -205,16 +214,14 @@ void FeatureAnalyzer::commitFrame()
 
 SignalFeatures FeatureAnalyzer::computeLearnFeatures() const
 {
-    if (learnFrames.empty())
-        return {};
+    if (learnFrames.empty()) return {};
     return summarize (learnFrames.data(), learnFrames.size());
 }
 
 SignalFeatures FeatureAnalyzer::computeRecentFeatures (int windowFrames) const
 {
     const std::size_t n = std::min<std::size_t> (ringFilled, (std::size_t) std::max (1, windowFrames));
-    if (n == 0)
-        return {};
+    if (n == 0) return {};
 
     std::vector<FrameStats> ordered (n);
     const std::size_t start = (ringWrite + kRingSize - n) % kRingSize;
@@ -226,8 +233,7 @@ SignalFeatures FeatureAnalyzer::computeRecentFeatures (int windowFrames) const
 float FeatureAnalyzer::recentLufs (int windowFrames) const
 {
     const std::size_t n = std::min<std::size_t> (ringFilled, (std::size_t) std::max (1, windowFrames));
-    if (n == 0)
-        return -70.0f;
+    if (n == 0) return -70.0f;
     double sumKw = 0.0;
     const std::size_t start = (ringWrite + kRingSize - n) % kRingSize;
     for (std::size_t i = 0; i < n; ++i)
@@ -239,8 +245,7 @@ float FeatureAnalyzer::recentLufs (int windowFrames) const
 float FeatureAnalyzer::recentPeakDb (int windowFrames) const
 {
     const std::size_t n = std::min<std::size_t> (ringFilled, (std::size_t) std::max (1, windowFrames));
-    if (n == 0)
-        return -100.0f;
+    if (n == 0) return -100.0f;
     float peak = 0.0f;
     const std::size_t start = (ringWrite + kRingSize - n) % kRingSize;
     for (std::size_t i = 0; i < n; ++i)
@@ -250,9 +255,8 @@ float FeatureAnalyzer::recentPeakDb (int windowFrames) const
 
 SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t count)
 {
-    SignalFeatures out {};
-    if (count == 0)
-        return out;
+    SignalFeatures out{};
+    if (count == 0) return out;
 
     // 1. Collect active frames (> -58 dBFS) and frame dB envelope.
     std::vector<float> activeDb;
@@ -282,8 +286,7 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
         }
     }
 
-    if (activeDb.size() < 4)
-        return out;
+    if (activeDb.size() < 4) return out;
 
     out.valid = true;
     out.peakDb = linToDb (maxPeak);
@@ -305,8 +308,7 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
             for (std::size_t k = 0; k < 40; ++k)
                 s += frames[i + k].kWeightedMeanSq;
             s /= 40.0;
-            if (-0.691 + 10.0 * std::log10 (std::max (s, 1.0e-12)) > -70.0)
-                blocks.push_back (s);
+            if (-0.691 + 10.0 * std::log10 (std::max (s, 1.0e-12)) > -70.0) blocks.push_back (s);
         }
     }
     else
@@ -316,16 +318,21 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
                 blocks.push_back (frames[i].kWeightedMeanSq);
     }
 
-    if (! blocks.empty())
+    if (!blocks.empty())
     {
         double mean1 = 0.0;
-        for (double b : blocks) mean1 += b;
+        for (double b : blocks)
+            mean1 += b;
         mean1 /= (double) blocks.size();
         const double relGate = mean1 * 0.1; // -10 LU relative gate
         double mean2 = 0.0;
         int n2 = 0;
         for (double b : blocks)
-            if (b >= relGate) { mean2 += b; ++n2; }
+            if (b >= relGate)
+            {
+                mean2 += b;
+                ++n2;
+            }
         const double finalKw = n2 > 0 ? mean2 / n2 : mean1;
         out.lufsIntegrated = (float) (-0.691 + 10.0 * std::log10 (std::max (finalKw, 1.0e-12)));
     }
@@ -354,8 +361,7 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
     for (std::size_t i = 1; i < count; ++i)
     {
         if (cooldown > 0) --cooldown;
-        if (allDb[i] <= -58.0f && allDb[i - 1] <= -58.0f)
-            continue;
+        if (allDb[i] <= -58.0f && allDb[i - 1] <= -58.0f) continue;
 
         const float diff = allDb[i] - allDb[i - 1];
         if (diff > 3.2f && allDb[i] > out.rmsP10Db && cooldown == 0)
@@ -363,8 +369,7 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
             ++onsets;
             cooldown = 5; // 50 ms refractory window
             float jump = diff;
-            if (i + 1 < count)
-                jump = std::max (jump, allDb[i + 1] - allDb[i - 1]);
+            if (i + 1 < count) jump = std::max (jump, allDb[i + 1] - allDb[i - 1]);
             sumOnsetJump += jump;
         }
         else if (diff < -0.4f && allDb[i - 1] > -55.0f)
@@ -381,15 +386,15 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
 
     // 5. Spectral balance & stereo width.
     const double broadband = std::max (sumMidChan, sumSub + sumMid + sumHigh) + 1.0e-12;
-    out.subEnergyRatio  = (float) std::clamp (sumSub / broadband, 0.0, 1.0);
-    out.midEnergyRatio  = (float) std::clamp (sumMid / broadband, 0.0, 1.0);
+    out.subEnergyRatio = (float) std::clamp (sumSub / broadband, 0.0, 1.0);
+    out.midEnergyRatio = (float) std::clamp (sumMid / broadband, 0.0, 1.0);
     out.highEnergyRatio = (float) std::clamp (sumHigh / broadband, 0.0, 1.0);
-    out.stereoWidth     = (float) std::clamp (sumSideChan / (sumMidChan + sumSideChan + 1.0e-12), 0.0, 1.0);
+    out.stereoWidth = (float) std::clamp (sumSideChan / (sumMidChan + sumSideChan + 1.0e-12), 0.0, 1.0);
 
     // 6. Tone: band shape, how fast it changes, noisiness, and level wobble (active frames only).
     constexpr std::size_t B = SignalFeatures::kBands;
-    std::array<double, B> bandSum {};
-    std::array<float, B> prevShape {};
+    std::array<double, B> bandSum{};
+    std::array<float, B> prevShape{};
     bool havePrev = false;
     double fluxSum = 0.0, zcrSum = 0.0, zcrSq = 0.0;
     int fluxCount = 0, zcrCount = 0;
@@ -399,27 +404,41 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
     for (std::size_t i = 0; i < count; ++i)
     {
         const auto& f = frames[i];
-        if (allDb[i] <= -58.0f) { havePrev = false; continue; }
+        if (allDb[i] <= -58.0f)
+        {
+            havePrev = false;
+            continue;
+        }
         double total = 1.0e-12;
-        for (std::size_t b = 0; b < B; ++b) { bandSum[b] += f.bandSq[b]; total += f.bandSq[b]; }
-        std::array<float, B> shape {};
-        for (std::size_t b = 0; b < B; ++b) shape[b] = std::max (-60.0f, sqToDb (f.bandSq[b] / total));
+        for (std::size_t b = 0; b < B; ++b)
+        {
+            bandSum[b] += f.bandSq[b];
+            total += f.bandSq[b];
+        }
+        std::array<float, B> shape{};
+        for (std::size_t b = 0; b < B; ++b)
+            shape[b] = std::max (-60.0f, sqToDb (f.bandSq[b] / total));
         if (havePrev)
         {
             double d = 0.0;
-            for (std::size_t b = 0; b < B; ++b) d += std::fabs (shape[b] - prevShape[b]);
+            for (std::size_t b = 0; b < B; ++b)
+                d += std::fabs (shape[b] - prevShape[b]);
             fluxSum += d / B;
             ++fluxCount;
         }
         prevShape = shape;
         havePrev = true;
         const double zcr = f.zeroCrossings / (double) msPerFrame;
-        zcrSum += zcr; zcrSq += zcr * zcr; ++zcrCount;
+        zcrSum += zcr;
+        zcrSq += zcr * zcr;
+        ++zcrCount;
         envDb.push_back (allDb[i]);
     }
     double bandTotal = 1.0e-12;
-    for (double v : bandSum) bandTotal += v;
-    for (std::size_t b = 0; b < B; ++b) out.bandShapeDb[b] = std::max (-60.0f, sqToDb (bandSum[b] / bandTotal));
+    for (double v : bandSum)
+        bandTotal += v;
+    for (std::size_t b = 0; b < B; ++b)
+        out.bandShapeDb[b] = std::max (-60.0f, sqToDb (bandSum[b] / bandTotal));
     out.spectralFlux = fluxCount > 0 ? (float) (fluxSum / fluxCount) : 0.0f;
     if (zcrCount > 0)
     {
@@ -432,7 +451,8 @@ SignalFeatures FeatureAnalyzer::summarize (const FrameStats* frames, std::size_t
     {
         const std::size_t lo = i >= 12 ? i - 12 : 0, hi = std::min (envDb.size(), i + 13);
         double avg = 0.0;
-        for (std::size_t k = lo; k < hi; ++k) avg += envDb[k];
+        for (std::size_t k = lo; k < hi; ++k)
+            avg += envDb[k];
         avg /= (double) (hi - lo);
         wobble += (envDb[i] - avg) * (envDb[i] - avg);
     }

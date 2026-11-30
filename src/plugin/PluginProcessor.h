@@ -20,7 +20,7 @@ public:
     static constexpr int kScopePoints = 300;
     static constexpr int kLearnFramesNeeded = 1500; // 15 s of active (> -58 dBFS) audio; silence doesn't count
     static constexpr int kLearnFramesMin = 300;     // Finish is allowed after 3 s
-    static constexpr int kScHistory = 4096;        // mono detector-input history for the SC EQ spectrum
+    static constexpr int kScHistory = 4096;         // mono detector-input history for the SC EQ spectrum
 
     struct ScopePoint
     {
@@ -61,13 +61,13 @@ public:
         bool waitingForAudio = false;
         float learnProgress = 0.0f;
 
-        std::array<float, 16> spectralCutsDb {}; // live dynamic cut of each spectral band (dB)
+        std::array<float, 16> spectralCutsDb{}; // live dynamic cut of each spectral band (dB)
         bool tempoSync = false;
         bool releaseSynced = false; // Release Sync is setting the release from the host tempo
 
-        justcomp::AutoRideOffsets ride {};
-        justcomp::CompParams baseParams {};
-        justcomp::CompParams effectiveParams {};
+        justcomp::AutoRideOffsets ride{};
+        justcomp::CompParams baseParams{};
+        justcomp::CompParams effectiveParams{};
     };
 
     justCompProcessor();
@@ -91,8 +91,14 @@ public:
     void cancelLearn();
     /** Stop listening early and use what was heard (needs kLearnFramesMin). */
     void finishLearn();
-    bool canFinishLearn() const { return learnProgressState.load (std::memory_order_relaxed) * kLearnFramesNeeded >= kLearnFramesMin; }
-    bool isLearning() const { return learningState.load (std::memory_order_relaxed) || learnApplying.load (std::memory_order_relaxed); }
+    bool canFinishLearn() const
+    {
+        return learnProgressState.load (std::memory_order_relaxed) * kLearnFramesNeeded >= kLearnFramesMin;
+    }
+    bool isLearning() const
+    {
+        return learningState.load (std::memory_order_relaxed) || learnApplying.load (std::memory_order_relaxed);
+    }
     bool hasLearnedModel() const { return hasLearned.load (std::memory_order_relaxed); }
     juce::String statusLine() const;
     juce::String explanation() const;
@@ -102,7 +108,12 @@ public:
     juce::String matchReference (const juce::File& referenceAudio);
 
     /** One problem worth fixing right now, with a one-click fix (message thread). */
-    struct Warning { juce::String text; juce::String paramId; float fixValue = 0.0f; };
+    struct Warning
+    {
+        juce::String text;
+        juce::String paramId;
+        float fixValue = 0.0f;
+    };
     Warning currentWarning (const Telemetry&);
     void applyWarningFix (const Warning&);
 
@@ -140,7 +151,11 @@ public:
     static juce::File userPresetFolder();
     bool saveUserPreset (const juce::File& file);
     bool loadUserPreset (const juce::File& file);
-    juce::String presetName() const { const juce::ScopedLock sl (stateLock); return currentPresetName; }
+    juce::String presetName() const
+    {
+        const juce::ScopedLock sl (stateLock);
+        return currentPresetName;
+    }
 
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -156,14 +171,17 @@ private:
     justcomp::CompParams readBaseParams() const;
     bool applyReleaseSync (justcomp::CompParams& p, double bpm) const;
     void applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp = true, bool resetNeutral = false);
+    /** Saved with every session and preset ("stateVersion"); raise it, and migrate in applyStateXml, when the
+        meaning of a saved property changes. Sessions saved before it existed have none (read as 0). */
+    static constexpr int kStateVersion = 1;
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
     void restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio);
     int currentProgram = 0;
     int activeAbSlot = 0;
-    std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots {};
+    std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots{};
 
-    juce::UndoManager undoManager { 30000, 30 };
+    juce::UndoManager undoManager{ 30000, 30 };
     juce::AudioProcessorValueTreeState apvts;
 
     // Raw atomic parameter pointers (real-time safe)
@@ -236,81 +254,81 @@ private:
 
     // Real-time DSP (audio thread only)
     justcomp::Compressor compressor;
-    std::atomic<int> reportedLatency { 0 };
-    std::atomic<bool> snapDspRequested { false };
-    std::atomic<bool> scBusAvailable { false };
+    std::atomic<int> reportedLatency{ 0 };
+    std::atomic<bool> snapDspRequested{ false };
+    std::atomic<bool> scBusAvailable{ false };
 
     // Lock-free SPSC audio FIFO -> analyzer thread
     static constexpr int kFifoCapacity = 65536;
-    juce::AbstractFifo audioFifo { kFifoCapacity };
+    juce::AbstractFifo audioFifo{ kFifoCapacity };
     std::vector<float> fifoL, fifoR;
-    std::atomic<double> currentSampleRate { 48000.0 };
-    std::atomic<bool> analyzerNeedsPrepare { true };
+    std::atomic<double> currentSampleRate{ 48000.0 };
+    std::atomic<bool> analyzerNeedsPrepare{ true };
 
     // Analyzer & AI state (owned by background thread, published via atomics)
     justcomp::FeatureAnalyzer analyzer;
     justcomp::AiEngine aiEngine;
-    std::atomic<bool> learnResetRequested { false };
-    std::atomic<bool> learnFinishRequested { false };
-    std::atomic<bool> learningState { false };
-    std::atomic<bool> learnApplying { false };
-    std::atomic<bool> waitingAudioState { false };
-    std::atomic<float> learnProgressState { 0.0f };
+    std::atomic<bool> learnResetRequested{ false };
+    std::atomic<bool> learnFinishRequested{ false };
+    std::atomic<bool> learningState{ false };
+    std::atomic<bool> learnApplying{ false };
+    std::atomic<bool> waitingAudioState{ false };
+    std::atomic<float> learnProgressState{ 0.0f };
 
     // Live Auto-Ride atomic offsets
-    std::atomic<float> rideThreshDelta { 0.0f };
-    std::atomic<float> rideAttackScale { 1.0f };
-    std::atomic<float> rideReleaseScale { 1.0f };
-    std::atomic<float> rideScHpfDelta { 0.0f };
-    std::atomic<float> rideMakeupDelta { 0.0f };
-    std::atomic<float> rideRatioScale { 1.0f };
-    std::atomic<bool> rideActive { false };
+    std::atomic<float> rideThreshDelta{ 0.0f };
+    std::atomic<float> rideAttackScale{ 1.0f };
+    std::atomic<float> rideReleaseScale{ 1.0f };
+    std::atomic<float> rideScHpfDelta{ 0.0f };
+    std::atomic<float> rideMakeupDelta{ 0.0f };
+    std::atomic<float> rideRatioScale{ 1.0f };
+    std::atomic<bool> rideActive{ false };
 
     // Metering atomics
-    std::atomic<float> meterInPeakDb { -100.0f };
-    std::atomic<float> meterOutPeakDb { -100.0f };
-    std::atomic<float> meterInPeakDbL { -100.0f };
-    std::atomic<float> meterInPeakDbR { -100.0f };
-    std::atomic<float> meterOutPeakDbL { -100.0f };
-    std::atomic<float> meterOutPeakDbR { -100.0f };
-    std::atomic<float> meterOutTruePeakDb { -100.0f };
-    std::atomic<float> meterOutLufs { -70.0f };
-    std::atomic<float> meterDetectorDb { -100.0f };
-    std::atomic<float> meterGrDb { 0.0f };
-    std::atomic<float> meterGrDbL { 0.0f };
-    std::atomic<float> meterGrDbR { 0.0f };
-    std::atomic<bool> meterGrBoost { false };
-    std::atomic<float> meterAutoLufsTrimDb { 0.0f };
-    std::atomic<float> meterInLufs { -70.0f };
-    std::atomic<float> meterCrestDb { 0.0f };
-    std::atomic<float> meterSubRatio { 0.0f };
-    std::atomic<int> meterDetectedProfile { 0 };
-    std::atomic<float> meterDetectedConf { 0.0f };
-    std::array<std::atomic<float>, 16> meterSpecCutDb {};
+    std::atomic<float> meterInPeakDb{ -100.0f };
+    std::atomic<float> meterOutPeakDb{ -100.0f };
+    std::atomic<float> meterInPeakDbL{ -100.0f };
+    std::atomic<float> meterInPeakDbR{ -100.0f };
+    std::atomic<float> meterOutPeakDbL{ -100.0f };
+    std::atomic<float> meterOutPeakDbR{ -100.0f };
+    std::atomic<float> meterOutTruePeakDb{ -100.0f };
+    std::atomic<float> meterOutLufs{ -70.0f };
+    std::atomic<float> meterDetectorDb{ -100.0f };
+    std::atomic<float> meterGrDb{ 0.0f };
+    std::atomic<float> meterGrDbL{ 0.0f };
+    std::atomic<float> meterGrDbR{ 0.0f };
+    std::atomic<bool> meterGrBoost{ false };
+    std::atomic<float> meterAutoLufsTrimDb{ 0.0f };
+    std::atomic<float> meterInLufs{ -70.0f };
+    std::atomic<float> meterCrestDb{ 0.0f };
+    std::atomic<float> meterSubRatio{ 0.0f };
+    std::atomic<int> meterDetectedProfile{ 0 };
+    std::atomic<float> meterDetectedConf{ 0.0f };
+    std::array<std::atomic<float>, 16> meterSpecCutDb{};
 
     // MIDI note trigger buffer (audio thread only, pre-allocated in prepareToPlay)
     std::vector<float> midiTrigBuf;
     int midiHeldNotes = 0;
     int midiTrigHoldSamples = 0;
     float midiTrigVel = 0.0f;
-    double syncFreePpq = 0.0;  // tempo-sync beat position while the host is stopped
-    std::atomic<double> hostBpm { 120.0 }; // last host tempo seen by processBlock
-    int lfeChannel = -1;       // LFE index in the main bus (surround), cached in prepareToPlay
+    double syncFreePpq = 0.0;             // tempo-sync beat position while the host is stopped
+    std::atomic<double> hostBpm{ 120.0 }; // last host tempo seen by processBlock
+    int lfeChannel = -1;                  // LFE index in the main bus (surround), cached in prepareToPlay
 
     // Scope ring buffer (~60 Hz columns written from audio thread)
-    std::array<ScopePoint, kScopePoints> scopeRing {};
-    std::atomic<int> scopeWriteIdx { 0 };
+    std::array<ScopePoint, kScopePoints> scopeRing{};
+    std::atomic<int> scopeWriteIdx{ 0 };
 
     // Detector input history (pre sidechain EQ, mono) for the spectrum view; relaxed atomics, display only
-    std::array<std::atomic<float>, kScHistory> scRing {};
-    std::atomic<int> scRingWrite { 0 };
+    std::array<std::atomic<float>, kScHistory> scRing{};
+    std::atomic<int> scRingWrite{ 0 };
     int scopeSampleAccum = 0;
     float scopeChunkInDb = -100.0f, scopeChunkOutDb = -100.0f, scopeChunkGrDb = 0.0f, scopeChunkGrDbR = 0.0f;
 
     // Learned base prediction (guarded by stateLock)
     mutable juce::CriticalSection stateLock;
-    justcomp::AiPrediction learnedPrediction {};
-    std::atomic<bool> hasLearned { false };
+    justcomp::AiPrediction learnedPrediction{};
+    std::atomic<bool> hasLearned{ false };
     juce::String lastSummary, lastExplanation;
     // Up to 15 s of the audio Smart Learn heard (analyzer thread writes while learning; stateLock once done)
     std::vector<float> learnAudioL, learnAudioR, learnAudioPendingL, learnAudioPendingR;
@@ -319,8 +337,8 @@ private:
     float warnGrAvg = 0.0f, warnGrMin = 0.0f, warnGrMax = 0.0f;
     int warnHoldTicks = 0;
     Warning heldWarning;
-    juce::String currentPresetName { "Init" };
-    std::atomic<int> suppressIntensityCallback { 0 };
+    juce::String currentPresetName{ "Init" };
+    std::atomic<int> suppressIntensityCallback{ 0 };
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (justCompProcessor)

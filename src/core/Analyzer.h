@@ -11,8 +11,8 @@ namespace justcomp
     15-second Smart Learn (Option A), and Continuous Live Auto-Ride (Option C). */
 struct SignalFeatures
 {
-    static constexpr std::size_t kBands = 8;     // octave bands centred 80 Hz .. 10 kHz
-    static constexpr std::size_t kBaseDim = 14;  // features 0..13: what the settings rules and Auto-Ride use
+    static constexpr std::size_t kBands = 8;    // octave bands centred 80 Hz .. 10 kHz
+    static constexpr std::size_t kBaseDim = 14; // features 0..13: what the settings rules and Auto-Ride use
     static constexpr std::size_t kDim = kBaseDim + kBands + 4; // + tone features the source classifier uses
 
     float lufsIntegrated = -24.0f; // 0: BS.1770 K-weighted loudness (LUFS)
@@ -31,37 +31,48 @@ struct SignalFeatures
     float stereoWidth = 0.10f;     // 13: sideEnergy / (midEnergy + sideEnergy + eps)
 
     // Tone ("timbre") features, for telling sources apart:
-    std::array<float, kBands> bandShapeDb { -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f };
-                                   // 14..21: each octave band's share of the energy (dB, 0 = all of it)
-    float spectralFlux = 1.0f;     // 22: mean change of that band shape between 10 ms frames (dB): voices move, pads don't
-    float zcrMean = 1.0f;          // 23: zero crossings per ms: noisy / breathy / bright vs dark / tonal
-    float zcrSpread = 0.3f;        // 24: how much that changes over time (consonants vs held notes)
-    float modulationDb = 2.0f;     // 25: level wobble around a 250 ms average (syllables, vibrato, tremolo)
+    std::array<float, kBands> bandShapeDb{ -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f, -9.0f };
+    // 14..21: each octave band's share of the energy (dB, 0 = all of it)
+    float spectralFlux = 1.0f; // 22: mean change of that band shape between 10 ms frames (dB): voices move, pads don't
+    float zcrMean = 1.0f;      // 23: zero crossings per ms: noisy / breathy / bright vs dark / tonal
+    float zcrSpread = 0.3f;    // 24: how much that changes over time (consonants vs held notes)
+    float modulationDb = 2.0f; // 25: level wobble around a 250 ms average (syllables, vibrato, tremolo)
 
-    float tailPeakDb = -100.0f;    // peak of the latest 80 ms (instant silence gate for Auto-Ride)
-    bool valid = false;            // false when signal is silent (< -58 dBFS)
+    float tailPeakDb = -100.0f; // peak of the latest 80 ms (instant silence gate for Auto-Ride)
+    bool valid = false;         // false when signal is silent (< -58 dBFS)
 
     std::array<float, kDim> toVector() const
     {
-        return {
-            lufsIntegrated, peakDb, rmsP90Db, rmsP50Db, rmsP10Db,
-            crestDb, dynamicSpreadDb, transientDensity, attackSharpness, decayRate,
-            subEnergyRatio, midEnergyRatio, highEnergyRatio, stereoWidth,
-            bandShapeDb[0], bandShapeDb[1], bandShapeDb[2], bandShapeDb[3],
-            bandShapeDb[4], bandShapeDb[5], bandShapeDb[6], bandShapeDb[7],
-            spectralFlux, zcrMean, zcrSpread, modulationDb
-        };
+        return { lufsIntegrated,  peakDb,           rmsP90Db,        rmsP50Db,       rmsP10Db,       crestDb,
+                 dynamicSpreadDb, transientDensity, attackSharpness, decayRate,      subEnergyRatio, midEnergyRatio,
+                 highEnergyRatio, stereoWidth,      bandShapeDb[0],  bandShapeDb[1], bandShapeDb[2], bandShapeDb[3],
+                 bandShapeDb[4],  bandShapeDb[5],   bandShapeDb[6],  bandShapeDb[7], spectralFlux,   zcrMean,
+                 zcrSpread,       modulationDb };
     }
 
     static SignalFeatures fromVector (const std::array<float, kDim>& v)
     {
         SignalFeatures f;
-        f.lufsIntegrated = v[0]; f.peakDb = v[1]; f.rmsP90Db = v[2]; f.rmsP50Db = v[3]; f.rmsP10Db = v[4];
-        f.crestDb = v[5]; f.dynamicSpreadDb = v[6]; f.transientDensity = v[7]; f.attackSharpness = v[8];
-        f.decayRate = v[9]; f.subEnergyRatio = v[10]; f.midEnergyRatio = v[11]; f.highEnergyRatio = v[12];
+        f.lufsIntegrated = v[0];
+        f.peakDb = v[1];
+        f.rmsP90Db = v[2];
+        f.rmsP50Db = v[3];
+        f.rmsP10Db = v[4];
+        f.crestDb = v[5];
+        f.dynamicSpreadDb = v[6];
+        f.transientDensity = v[7];
+        f.attackSharpness = v[8];
+        f.decayRate = v[9];
+        f.subEnergyRatio = v[10];
+        f.midEnergyRatio = v[11];
+        f.highEnergyRatio = v[12];
         f.stereoWidth = v[13];
-        for (std::size_t b = 0; b < kBands; ++b) f.bandShapeDb[b] = v[kBaseDim + b];
-        f.spectralFlux = v[22]; f.zcrMean = v[23]; f.zcrSpread = v[24]; f.modulationDb = v[25];
+        for (std::size_t b = 0; b < kBands; ++b)
+            f.bandShapeDb[b] = v[kBaseDim + b];
+        f.spectralFlux = v[22];
+        f.zcrMean = v[23];
+        f.zcrSpread = v[24];
+        f.modulationDb = v[25];
         f.valid = true;
         return f;
     }
@@ -88,7 +99,7 @@ public:
         float highSq = 0.0f;
         float midChanSq = 0.0f;
         float sideChanSq = 0.0f;
-        std::array<float, SignalFeatures::kBands> bandSq {};
+        std::array<float, SignalFeatures::kBands> bandSq{};
         int zeroCrossings = 0;
     };
 
@@ -134,7 +145,7 @@ private:
     double sr = 48000.0;
     int samplesPerFrame = 480; // 10 ms
     int sampleCountInFrame = 0;
-    FrameStats current {};
+    FrameStats current{};
 
     BiquadD kwShelfL, kwShelfR, kwHpL, kwHpR;
     BiquadD lpSub, bpMidHp, bpMidLp, hpHigh;
@@ -143,7 +154,7 @@ private:
 
     // Rolling ring buffer of 400 frames (4.0 seconds) for Live Auto-Ride & metering
     static constexpr std::size_t kRingSize = 400;
-    std::array<FrameStats, kRingSize> ring {};
+    std::array<FrameStats, kRingSize> ring{};
     std::size_t ringWrite = 0;
     std::size_t ringFilled = 0;
 

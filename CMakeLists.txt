@@ -9,6 +9,9 @@ project(justComp VERSION 0.0.1 LANGUAGES ${JUSTCOMP_LANGUAGES})
 if(WIN32)
     add_compile_definitions(NOMINMAX)
 endif()
+if(MSVC)
+    add_compile_options(/utf-8) # sources are UTF-8 (the UI's symbols); MSVC otherwise reads them as the system code page
+endif()
 
 # Link the Visual C++ runtime in, so a fresh Windows needs no Redistributable (as in justStem).
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -48,7 +51,7 @@ add_library(justcomp_core STATIC
     src/core/AiEngine.cpp)
 target_include_directories(justcomp_core PUBLIC src/core)
 if(MSVC)
-    target_compile_options(justcomp_core PRIVATE /W4 /utf-8)
+    target_compile_options(justcomp_core PRIVATE /W4)
 else()
     target_compile_options(justcomp_core PRIVATE -Wall -Wextra)
 endif()
@@ -63,6 +66,7 @@ juce_add_binary_data(justcomp_fonts SOURCES
 set(JUSTCOMP_PLUGIN_SOURCES
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
+    src/plugin/ui/ThemeCore.cpp
     src/plugin/ui/Theme.cpp
     src/plugin/ui/Widgets.cpp
     src/io/UpdateCheck.cpp)
@@ -108,10 +112,19 @@ target_link_libraries(justComp PUBLIC
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
 
-if(APPLE)
+option(JUSTCOMP_INSTALL_PLUGINS "Install built plug-ins into the user's plug-in folders after building" ON)
+set(justcomp_install OFF)
+if(JUSTCOMP_INSTALL_PLUGINS AND DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+    set(justcomp_install ON)
+endif()
+
+if(APPLE AND justcomp_install)
     justcomp_package(justComp_VST3 INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/VST3")
     justcomp_package(justComp_AU INSTALL_DIR "$ENV{HOME}/Library/Audio/Plug-Ins/Components")
-elseif(WIN32)
+elseif(APPLE)
+    justcomp_package(justComp_VST3)
+    justcomp_package(justComp_AU)
+elseif(WIN32 OR NOT justcomp_install)
     justcomp_package(justComp_VST3)
 else()
     justcomp_package(justComp_VST3 INSTALL_DIR "$ENV{HOME}/.vst3")

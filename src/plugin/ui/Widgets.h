@@ -9,6 +9,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 
 namespace justcomp::ui
 {
@@ -27,10 +28,9 @@ public:
 
         bool operator== (const State& o) const
         {
-            return std::abs (fraction - o.fraction) < 0.002
-                && std::abs (peakFraction - o.peakFraction) < 0.003
-                && autoRideGlow == o.autoRideGlow && warnTint == o.warnTint
-                && caption == o.caption && value == o.value && unit == o.unit;
+            return std::abs (fraction - o.fraction) < 0.002 && std::abs (peakFraction - o.peakFraction) < 0.003 &&
+                   autoRideGlow == o.autoRideGlow && warnTint == o.warnTint && caption == o.caption &&
+                   value == o.value && unit == o.unit;
         }
     };
 
@@ -42,9 +42,16 @@ public:
         repaint();
     }
 
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
+    {
+        return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::staticText);
+    }
     void paint (juce::Graphics&) override;
 
-    struct Lines { float caption, value, unit; };
+    struct Lines
+    {
+        float caption, value, unit;
+    };
     Lines lines() const;
 
 private:
@@ -61,9 +68,18 @@ class TabButton final : public juce::Button
 {
 public:
     explicit TabButton (const juce::String& name, juce::Colour dot = juce::Colours::transparentBlack)
-        : juce::Button (name), dotColour (dot) {}
+        : juce::Button (name), dotColour (dot)
+    {
+    }
 
-    void setDotColour (juce::Colour c) { if (dotColour != c) { dotColour = c; repaint(); } }
+    void setDotColour (juce::Colour c)
+    {
+        if (dotColour != c)
+        {
+            dotColour = c;
+            repaint();
+        }
+    }
     void paintButton (juce::Graphics&, bool over, bool down) override;
 
 private:
@@ -73,7 +89,12 @@ private:
 class DynamicsVisualizer final : public juce::Component
 {
 public:
-    enum class Mode { Scope, Curve, Spectrum };
+    enum class Mode
+    {
+        Scope,
+        Curve,
+        Spectrum
+    };
 
     /** Spectrum mode: drag the HPF / LPF / Bell nodes.
         Also used by Scope (Threshold drag) & Curve (Threshold / Ratio drag / Knee wheel).
@@ -84,7 +105,14 @@ public:
     std::function<void()> onClick;
 
     /** Zoomable GR scale in dB (6, 18, or 36). */
-    void setGrScaleDb (float db) { if (std::abs (grScaleDb - db) > 0.1f) { grScaleDb = db; repaint(); } }
+    void setGrScaleDb (float db)
+    {
+        if (std::abs (grScaleDb - db) > 0.1f)
+        {
+            grScaleDb = db;
+            repaint();
+        }
+    }
     float getGrScaleDb() const { return grScaleDb; }
 
     /** Feed the latest detector-input history (oldest first) for the spectrum. */
@@ -98,7 +126,14 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
-    void setMode (Mode m) { if (mode != m) { mode = m; repaint(); } }
+    void setMode (Mode m)
+    {
+        if (mode != m)
+        {
+            mode = m;
+            repaint();
+        }
+    }
     Mode getMode() const { return mode; }
 
     void update (const justCompProcessor::Telemetry& telemetry,
@@ -116,13 +151,13 @@ private:
     {
         const char* name;
         const char* freqId;
-        const char* gainId;   // nullptr for HPF / LPF (frequency-only)
-        const char* wheelId;  // Q for bells, slope for HPF / LPF, nullptr for shelf
+        const char* gainId;  // nullptr for HPF / LPF (frequency-only)
+        const char* wheelId; // Q for bells, slope for HPF / LPF, nullptr for shelf
         float hz, db;
         bool active;
         float q;
         juce::String readout;
-        float offHz;          // frequency that switches HPF / LPF off
+        float offHz; // frequency that switches HPF / LPF off
     };
     static constexpr int kNumNodes = 5;
     std::array<Node, kNumNodes> nodes() const; // HPF, LPF, Bell, Bell 2, Shelf
@@ -139,19 +174,25 @@ private:
     float curveRatioHandleInDb() const;
 
     static constexpr int kFftOrder = 12, kFftSize = 1 << kFftOrder;
-    juce::dsp::FFT fft { kFftOrder };
-    juce::dsp::WindowingFunction<float> window { (size_t) kFftSize, juce::dsp::WindowingFunction<float>::hann };
+    juce::dsp::FFT fft{ kFftOrder };
+    juce::dsp::WindowingFunction<float> window{ (size_t) kFftSize, juce::dsp::WindowingFunction<float>::hann };
     std::vector<float> fftData = std::vector<float> ((size_t) kFftSize * 2, 0.0f);
     std::vector<float> specDb = std::vector<float> ((size_t) kFftSize / 2, -120.0f);
     int dragNode = -1;
-    enum class DragTarget { None, ScopeThreshold, CurveThreshold, CurveRatio };
+    enum class DragTarget
+    {
+        None,
+        ScopeThreshold,
+        CurveThreshold,
+        CurveRatio
+    };
     DragTarget dragTarget = DragTarget::None;
     DragTarget hoverTarget = DragTarget::None;
     float grScaleDb = 18.0f;
 
     Mode mode = Mode::Scope;
-    justCompProcessor::Telemetry tel {};
-    std::array<justCompProcessor::ScopePoint, justCompProcessor::kScopePoints> scope {};
+    justCompProcessor::Telemetry tel{};
+    std::array<justCompProcessor::ScopePoint, justCompProcessor::kScopePoints> scope{};
     bool rideEnabled = false;
 };
 
@@ -161,12 +202,19 @@ class StereoMeterStrip final : public juce::Component, public juce::SettableTool
 public:
     StereoMeterStrip();
     void update (const justCompProcessor::Telemetry& telemetry);
-    void setGrScaleDb (float db) { if (std::abs (grScaleDb - db) > 0.1f) { grScaleDb = db; repaint(); } }
+    void setGrScaleDb (float db)
+    {
+        if (std::abs (grScaleDb - db) > 0.1f)
+        {
+            grScaleDb = db;
+            repaint();
+        }
+    }
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
 private:
-    justCompProcessor::Telemetry tel {};
+    justCompProcessor::Telemetry tel{};
     float grScaleDb = 18.0f;
     float inHoldL = -100.0f, inHoldR = -100.0f, outHoldL = -100.0f, outHoldR = -100.0f;
     float grHoldL = 0.0f, grHoldR = 0.0f;
