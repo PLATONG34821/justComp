@@ -139,3 +139,22 @@ target_compile_definitions(justcomp_uitest PRIVATE
     JucePlugin_Name="justComp"
     JucePlugin_Build_Standalone=0)
 target_link_libraries(justcomp_uitest PRIVATE justcomp_fonts juce::juce_recommended_config_flags)
+
+# Host-level checks against the INSTALLED plug-ins (VST3 + AU) through JUCE's real plug-in hosting.
+juce_add_console_app(justcomp_host_test PRODUCT_NAME "justcomp_host_test")
+target_sources(justcomp_host_test PRIVATE tools/host_test.cpp)
+target_compile_definitions(justcomp_host_test PRIVATE
+    HOST_TEST_PLUGIN="justComp"
+    HOST_TEST_AU_ID="AudioUnit:Effects/aumf,Jc01,Cvtl"
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>)
+target_link_libraries(justcomp_host_test PRIVATE
+    juce::juce_audio_processors
+    juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(justcomp_host_test PRIVATE "-framework CoreAudioKit") # AU generic views
+endif()
