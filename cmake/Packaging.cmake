@@ -9,7 +9,7 @@ function(justcomp_package target)
         set(bundle "$<TARGET_BUNDLE_DIR:${target}>")
         set(bundle_name "$<TARGET_BUNDLE_DIR_NAME:${target}>")
         add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND codesign --force --deep --sign - "${bundle}"
+            COMMAND codesign --force --sign - "${bundle}"
             VERBATIM)
     else()
         set(binary_dir "$<TARGET_FILE_DIR:${target}>")
