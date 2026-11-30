@@ -106,7 +106,7 @@ private:
 
     justcomp::ui::PillButton matchButton { "Match Reference" };
     std::unique_ptr<justcomp::ui::ChoiceMenu> styleMenu, modeMenu, stereoMenu, osMenu, osPhaseMenu, listenMenu, profileMenu, goalMenu,
-                                              characterMenu, drivePosMenu, syncMenu;
+                                              characterMenu, drivePosMenu, syncMenu, releaseSyncMenu;
     juce::ToggleButton autoMakeupToggle { "Auto Makeup" }, feedbackToggle { "Feedback" },
                        autoReleaseToggle { "Auto Release" }, extScToggle { "Ext SC" }, midiScToggle { "MIDI" }, softClipToggle { "Soft Clip" },
                        tpCeilingToggle { "True Peak" };

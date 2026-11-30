@@ -63,6 +63,7 @@ public:
 
         std::array<float, 16> spectralCutsDb {}; // live dynamic cut of each spectral band (dB)
         bool tempoSync = false;
+        bool releaseSynced = false; // Release Sync is setting the release from the host tempo
 
         justcomp::AutoRideOffsets ride {};
         justcomp::CompParams baseParams {};
@@ -146,10 +147,14 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    /** Release time (ms) of a Release Sync division (0 = Off) at `bpm`, clamped to the release range; 0 when off. */
+    static double syncedReleaseMs (int division, double bpm);
+
 private:
     void run() override;
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     justcomp::CompParams readBaseParams() const;
+    bool applyReleaseSync (justcomp::CompParams& p, double bpm) const;
     void applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp = true, bool resetNeutral = false);
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
@@ -224,6 +229,7 @@ private:
     std::atomic<float>* pSpecSelect = nullptr;
     std::atomic<float>* pSyncRate = nullptr;
     std::atomic<float>* pSyncPhase = nullptr;
+    std::atomic<float>* pReleaseSync = nullptr;
     std::atomic<float>* pPeakRelease = nullptr;
     std::atomic<float>* pRmsRelease = nullptr;
     std::atomic<float>* pCrest = nullptr;
@@ -288,6 +294,7 @@ private:
     int midiTrigHoldSamples = 0;
     float midiTrigVel = 0.0f;
     double syncFreePpq = 0.0;  // tempo-sync beat position while the host is stopped
+    std::atomic<double> hostBpm { 120.0 }; // last host tempo seen by processBlock
     int lfeChannel = -1;       // LFE index in the main bus (surround), cached in prepareToPlay
 
     // Scope ring buffer (~60 Hz columns written from audio thread)

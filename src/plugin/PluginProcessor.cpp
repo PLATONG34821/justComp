@@ -265,6 +265,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout justCompProcessor::createPar
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "sync_rate", 1 }, "Tempo Sync",
         juce::StringArray { "Off", "1/1", "1/2", "1/4", "1/8", "1/16", "1/4T", "1/8T" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "release_sync", 1 }, "Release Sync",
+        juce::StringArray { "Off", "1/4", "1/8", "1/16", "1/32", "1/4T", "1/8T", "1/16T", "1/4D", "1/8D" }, 0));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "sync_phase", 1 }, "Sync Phase",
         juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
@@ -357,6 +360,7 @@ justCompProcessor::justCompProcessor()
     pSpecSelect   = apvts.getRawParameterValue ("spec_select");
     pSyncRate     = apvts.getRawParameterValue ("sync_rate");
     pSyncPhase    = apvts.getRawParameterValue ("sync_phase");
+    pReleaseSync  = apvts.getRawParameterValue ("release_sync");
     pPeakRelease  = apvts.getRawParameterValue ("peak_release");
     pRmsRelease   = apvts.getRawParameterValue ("rms_release");
     pCrest        = apvts.getRawParameterValue ("crest");
@@ -439,6 +443,24 @@ void justCompProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scopeChunkOutDb = -100.0f;
     scopeChunkGrDb = 0.0f;
     scopeChunkGrDbR = 0.0f;
+}
+
+double justCompProcessor::syncedReleaseMs (int division, double bpm)
+{
+    // Off, 1/4, 1/8, 1/16, 1/32, 1/4T, 1/8T, 1/16T, 1/4D, 1/8D  (in quarter-note beats)
+    static constexpr double kBeats[10] { 0.0, 1.0, 0.5, 0.25, 0.125, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0, 1.5, 0.75 };
+    if (division <= 0 || division >= 10 || bpm <= 0.0)
+        return 0.0;
+    return std::clamp (kBeats[division] * 60000.0 / bpm, 5.0, 2500.0);
+}
+
+bool justCompProcessor::applyReleaseSync (justcomp::CompParams& p, double bpm) const
+{
+    const double ms = syncedReleaseMs ((int) std::round (pReleaseSync->load (std::memory_order_relaxed)), bpm);
+    if (ms <= 0.0)
+        return false;
+    p.releaseMs = (float) ms; // overrides the knob and any Auto-Ride release scaling: the release lands on the grid
+    return true;
 }
 
 justcomp::CompParams justCompProcessor::readBaseParams() const
@@ -569,19 +591,22 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     }
 
+    // Host tempo (for the tempo-synced trigger and Release Sync); 120 BPM when the host gives none.
+    double bpm = 120.0, ppq = syncFreePpq;
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
+        {
+            if (const auto b = pos->getBpm()) bpm = std::clamp (*b, 20.0, 999.0);
+            if (pos->getIsPlaying())
+                if (const auto q = pos->getPpqPosition()) ppq = *q;
+        }
+    hostBpm.store (bpm, std::memory_order_relaxed);
+
     // Host tempo-synced trigger: a 30 ms pulse on every division, following the host's beat position while it plays
     // and free-running at the host tempo while stopped (so the pump can be dialled in without pressing play).
     if (syncIdx > 0)
     {
         static constexpr double kDivBeats[8] { 0.0, 4.0, 2.0, 1.0, 0.5, 0.25, 2.0 / 3.0, 1.0 / 3.0 };
-        double bpm = 120.0, ppq = syncFreePpq;
-        if (auto* ph = getPlayHead())
-            if (const auto pos = ph->getPosition())
-            {
-                if (const auto b = pos->getBpm()) bpm = std::clamp (*b, 20.0, 999.0);
-                if (pos->getIsPlaying())
-                    if (const auto q = pos->getPpqPosition()) ppq = *q;
-            }
         const double beatsPerSample = bpm / (60.0 * srNow);
         const double div = kDivBeats[syncIdx];
         const double phaseOff = pSyncPhase->load (std::memory_order_relaxed) * 0.01;
@@ -644,6 +669,7 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         ride.active           = rideActive.load (std::memory_order_relaxed);
         effective = justcomp::AiEngine::combineWithRide (effective, ride);
     }
+    applyReleaseSync (effective, bpm);
 
     const bool snap = snapDspRequested.exchange (false, std::memory_order_acq_rel);
     compressor.setParams (effective, snap);
@@ -873,6 +899,7 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bo
         setParam ("clip_ceiling",  -0.1f);
         setParam ("midi_sc",       0.0f);
         setParam ("sync_rate",     0.0f);
+        setParam ("release_sync",  0.0f);
         setParam ("drive",         0.0f);
         setParam ("drive_pos",     0.0f);
         setParam ("spec_low",      20.0f);
@@ -1208,6 +1235,7 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
     {
         t.effectiveParams = t.baseParams;
     }
+    t.releaseSynced = applyReleaseSync (t.effectiveParams, hostBpm.load (std::memory_order_relaxed));
 
     return t;
 }
@@ -1517,7 +1545,7 @@ const std::vector<FactoryPreset>& factoryPresets()
         { "Drums",      "Drum Bus Punch",     { { "style", 5 }, { "threshold", -20 }, { "ratio", 4 }, { "attack", 25 }, { "release", 80 },
                                                 { "knee", 4 }, { "sc_hpf", 80 }, { "lookahead", -3.0f }, { "auto_release", 1 } } },
         { "Drums",      "Parallel Smash",     { { "style", 3 }, { "threshold", -36 }, { "ratio", 12 }, { "attack", 1 }, { "release", 80 },
-                                                { "mix", 35 }, { "soft_clip", 1 } } },
+                                                { "mix", 35 }, { "soft_clip", 1 }, { "sc_hpf", 90 } } },
         { "Bass",       "Bass Control",       { { "style", 1 }, { "threshold", -20 }, { "ratio", 4 }, { "attack", 15 }, { "release", 150 },
                                                 { "hold", 20 }, { "sc_hpf", 20 }, { "sc_lpf", 2000 } } },
         { "Mastering",  "Mastering Glue",     { { "style", 0 }, { "threshold", -12 }, { "ratio", 1.5f }, { "attack", 30 }, { "release", 200 },
@@ -1552,6 +1580,18 @@ const std::vector<FactoryPreset>& factoryPresets()
                                                 { "release", 180 }, { "range", 12 }, { "auto_makeup", 0 } } },
         { "Creative",   "Tape Warmth",        { { "style", 1 }, { "threshold", -16 }, { "ratio", 2 }, { "attack", 15 }, { "release", 120 },
                                                 { "drive", 10 }, { "character", 2 }, { "oversampling", 1 } } },
+        // Producer practice: 1176-style peak catcher feeding an LA-2A-style leveler (Vocal Leveler), ~3-5 dB each.
+        { "Vocals",     "Vocal Peak Catch",   { { "style", 3 }, { "threshold", -22 }, { "ratio", 4 }, { "attack", 1 }, { "release", 50 },
+                                                { "knee", 2 }, { "sc_hpf", 100 } } },
+        // SSL G-bus recipe: 2:1, slow attack lets the drums through, Auto release, 1-3 dB of gain reduction.
+        { "Mastering",  "Mix Bus Glue",       { { "style", 1 }, { "threshold", -14 }, { "ratio", 2 }, { "attack", 30 }, { "release", 200 },
+                                                { "knee", 4 }, { "sc_hpf", 90 }, { "auto_release", 1 } } },
+        // 808s: gentle 2-3:1 with a slow attack (keeps the thump), clip/saturate for translation instead of squashing.
+        { "Bass",       "808 Sub Tamer",      { { "style", 0 }, { "threshold", -16 }, { "ratio", 2.5f }, { "attack", 30 }, { "release", 120 },
+                                                { "knee", 6 }, { "drive", 6 }, { "character", 2 }, { "soft_clip", 1 } } },
+        // Kick ducks the 808/bass: 4:1, ~5 ms attack, 60-100 ms release.
+        { "Sidechain",  "Kick Duck (808)",    { { "style", 0 }, { "ext_sc", 1 }, { "threshold", -26 }, { "ratio", 4 }, { "attack", 5 },
+                                                { "release", 80 }, { "sc_hpf", 20 }, { "auto_makeup", 0 } } },
     };
     return presets;
 }
@@ -1563,7 +1603,7 @@ constexpr const char* kPresetParamIds[] {
     "sc_gain", "sc_lpf", "sc_bell_freq", "sc_bell_gain", "stereo_mode", "listen",
     "sc_hpf_slope", "sc_lpf_slope", "sc_bell_q", "sc_bell2_freq", "sc_bell2_gain", "sc_bell2_q", "sc_shelf_freq", "sc_shelf_gain",
     "drive", "character", "drive_pos", "tp_ceiling", "spec_low", "spec_high", "spec_tilt", "spec_select",
-    "sync_rate", "sync_phase", "peak_release", "rms_release", "crest"
+    "sync_rate", "sync_phase", "release_sync", "peak_release", "rms_release", "crest"
 };
 } // namespace
 

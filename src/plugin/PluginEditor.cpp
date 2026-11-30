@@ -169,6 +169,7 @@ justCompEditor::justCompEditor (justCompProcessor& p)
     addKnob ("mix",       "Mix",       pct, false, Page::Main);
     addMenu (styleMenu, "style", "Style").setTooltip ("Clean, VCA (console), Opto (T4B LDR), FET (1176), Mastering (bit-pure crest release), "
                                                       "Punch (S-curve transient), Vari-Mu (ratio rises with level, slow tube bloom)");
+    addMenu (releaseSyncMenu, "release_sync", "Rel Sync").setTooltip ("Lock the release to the host tempo (a 1/8 note at 120 BPM = 250 ms)");
     setupToggle (autoReleaseToggle, "auto_release", "Program-dependent dual Peak/RMS release: fast after transients, smooth after sustained notes", autoReleaseAttachment);
     setupToggle (feedbackToggle, "feedback", "True feedback detector: routes compressed output back into detector like classic hardware", feedbackAttachment);
     setupToggle (autoMakeupToggle, "auto_makeup", "Keeps output loudness matched to the input (BS.1770)", autoMakeupAttachment);
@@ -357,6 +358,7 @@ void justCompEditor::showPage (Page pg)
         knobs[i]->setVisible (knobPages[(size_t) i] == pg);
 
     styleMenu->setVisible (pg == Page::Main);
+    releaseSyncMenu->setVisible (pg == Page::Main);
     autoReleaseToggle.setVisible (pg == Page::Main);
     feedbackToggle.setVisible (pg == Page::Main);
     autoMakeupToggle.setVisible (pg == Page::Main);
@@ -548,6 +550,7 @@ void justCompEditor::resized()
     {
         case Page::Main:
             left (*styleMenu, styleMenu->idealWidth());
+            left (*releaseSyncMenu, releaseSyncMenu->idealWidth());
             right (autoMakeupToggle);
             right (autoReleaseToggle);
             right (feedbackToggle);
@@ -689,7 +692,7 @@ void justCompEditor::timerCallback()
     const bool autoMakeupActive = eff.autoLufsMatch && std::fabs (lastTel.autoLufsTrimDb) > 0.05f;
     knob ("threshold")->setEffectiveValue (eff.thresholdDb, rideOn);
     knob ("attack")->setEffectiveValue (eff.attackMs, rideOn);
-    knob ("release")->setEffectiveValue (eff.releaseMs, rideOn);
+    knob ("release")->setEffectiveValue (eff.releaseMs, rideOn || lastTel.releaseSynced);
     knob ("ratio")->setEffectiveValue (eff.ratio, rideOn);
     if (auto* hp = knob ("sc_hpf")) hp->setEffectiveValue (eff.scHpfHz, rideOn);
 

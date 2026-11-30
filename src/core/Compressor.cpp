@@ -522,14 +522,13 @@ inline double logCosh (double v)
 }
 
 // Drive-stage shapers f(u) (slope 1 at 0, so quiet audio passes at unity) and their antiderivatives F(u) for ADAA.
-constexpr double kTubeBias = 0.22, kDiodePos = 1.0, kDiodeNeg = 0.45;
-const double kTubeT = std::tanh (kTubeBias), kTubeS = 1.0 - kTubeT * kTubeT, kTubeL0 = logCosh (kTubeBias);
+// (Tube and Transformer use the analog component models instead.)
+constexpr double kDiodePos = 1.0, kDiodeNeg = 0.45;
 
 inline double charShape (Character c, double u)
 {
     switch (c)
     {
-        case Character::Tube:  return (std::tanh (u + kTubeBias) - kTubeT) / kTubeS;
         case Character::Diode: return u >= 0.0 ? u / (1.0 + kDiodePos * u) : u / (1.0 - kDiodeNeg * u);
         default:               return std::tanh (u);
     }
@@ -539,7 +538,6 @@ inline double charAntideriv (Character c, double u)
 {
     switch (c)
     {
-        case Character::Tube:  return (logCosh (u + kTubeBias) - kTubeL0 - kTubeT * u) / kTubeS;
         case Character::Diode:
             return u >= 0.0 ? u / kDiodePos - std::log1p (kDiodePos * u) / (kDiodePos * kDiodePos)
                             : -u / kDiodeNeg - std::log1p (-kDiodeNeg * u) / (kDiodeNeg * kDiodeNeg);
@@ -766,101 +764,160 @@ float Compressor::softClipAdaa (float x, ChannelEnvelope& e, float ceilingDb) no
     return x + (softClipSample (m, ceilingDb) - m);
 }
 
-float Compressor::saturateStyle (float x, int, ChannelEnvelope& e, CompStyle style, float grDb, bool useAdaa) noexcept
+// ---------------------------------------------------------------------------------------------------------------
+// Analog component models. Each is small-signal unity gain, so colour grows with level the way hardware does.
+
+float Compressor::gainCell (float x, float cellAmount, float c2, float c3, AnalogState& st, bool useAdaa) noexcept
 {
-    grDb = std::fabs (grDb);
-    if (style == CompStyle::Clean || style == CompStyle::Mastering || grDb < 0.05f)
-    {
-        e.satPrevX = x;
+    // Gain-cell distortion that grows with gain reduction (a FET or vari-mu tube is pushed further from its linear
+    // region the more it attenuates): d(v) = a (c2 v^2 + c3 v^3), argument clamped to +-2 and continued linearly.
+    const double a2 = cellAmount * c2, a3 = cellAmount * c3;
+    auto d = [a2, a3] (double v) { const double c = std::clamp (v, -2.0, 2.0); return a2 * c * c + a3 * c * c * c; };
+    auto D = [a2, a3, &d] (double v) {
+        const double c = std::clamp (v, -2.0, 2.0);
+        return a2 * c * c * c / 3.0 + 0.25 * a3 * c * c * c * c + d (c) * (v - c);
+    };
+    const double p = st.cellPrev;
+    st.cellPrev = x;
+    if (cellAmount <= 1.0e-4f)
         return x;
-    }
+    if (! useAdaa)
+        return x + (float) d (x);
+    const double dx = (double) x - p;
+    if (std::fabs (dx) > 1.0e-5)
+        return x + (float) ((D (x) - D (p)) / dx);
+    return x + (float) d (0.5 * ((double) x + p));
+}
 
-    float drive = std::min (1.0f, grDb * 0.08f);
-    if (style == CompStyle::Vca)
+float Compressor::tubeStage (float x, AnalogState& st, float kT, float kPos, float kNeg, float sag, bool useAdaa) const noexcept
+{
+    // Triode / push-pull stage: f(w) = tanh(k w) / k with a harder positive side when kPos > kNeg (grid conduction
+    // -> mostly 2nd harmonic; kPos == kNeg -> push-pull, mostly 3rd). Grid conduction charges the coupling cap and
+    // shifts the bias negative (recovering over ~150 ms): the stage gets more asymmetric and a touch quieter right
+    // after loud hits -- the program-dependent "bloom" of tube gear.
+    const double w = (double) kT * x + st.tubeBias;
+    auto f = [kPos, kNeg] (double v) { const double k = v >= 0.0 ? kPos : kNeg; return std::tanh (k * v) / k; };
+    auto F = [kPos, kNeg] (double v) { const double k = v >= 0.0 ? kPos : kNeg; return logCosh (k * v) / (k * k); };
+    double y = 0.0;
+    if (useAdaa)
     {
-        // LF-weighted console transformer warmth (1-pole ~220 Hz lowpass adds subtle sub weight without changing 1 kHz level).
-        e.vcaLfState += vcaLfAlpha * (x - e.vcaLfState);
-        drive = clampf (drive * (1.0f + 0.45f * std::min (1.0f, std::fabs (e.vcaLfState) * 2.5f)), 0.0f, 1.35f);
-    }
-
-    if (style == CompStyle::Opto || style == CompStyle::VariMu)
-    {
-        // Tube-stage gentle asymmetrical 2nd-order warmth (+ 1st-order ADAA at 1x) + 5 Hz DC blocker
-        const float k2 = (style == CompStyle::VariMu ? 0.032f : 0.024f) * drive;
-        float y = 0.0f;
-        if (useAdaa && std::fabs (x - e.satPrevX) > 1.0e-5f)
-        {
-            // Residual ADAA (antiderivative of the harmonic part only): no half-sample delay on the signal itself.
-            auto d2 = [k2] (double v) {
-                const double c = std::clamp (v, -2.0, 2.0);
-                return (k2 / 3.0) * c * c * c + (std::fabs (v) > 2.0 ? k2 * 4.0 * (std::fabs (v) - 2.0) : 0.0);
-            };
-            y = x + (float) ((d2 (x) - d2 (e.satPrevX)) / ((double) x - (double) e.satPrevX));
-        }
-        else
-        {
-            const float m = useAdaa ? 0.5f * (x + e.satPrevX) : x;
-            const float cm = clampf (m, -2.0f, 2.0f);
-            y = x + k2 * (cm * cm);
-        }
-        e.satPrevX = x;
-        const float out = y - e.dcBlockX + dcBlockAlpha * e.dcBlockY;
-        e.dcBlockX = y;
-        e.dcBlockY = out;
-        return out;
-    }
-
-    if (style == CompStyle::Fet)
-    {
-        // Asymmetric FET junction grit (even 2nd + odd 3rd harmonics) + DC block + ADAA at 1x.
-        const float k2 = 0.016f * drive;
-        const float k3 = 0.045f * drive;
-        float y = 0.0f;
-        if (useAdaa && std::fabs (x - e.satPrevX) > 1.0e-5f)
-        {
-            auto dfet = [k2, k3] (double v) {
-                const double av = std::fabs (v);
-                if (av <= 2.0)
-                    return (k2 / 3.0) * v * v * v - 0.25 * k3 * v * v * v * v;
-                const double sign = v >= 0.0 ? 1.0 : -1.0;
-                return (k2 / 3.0) * sign * 8.0 - 4.0 * k3 + (k2 * 4.0 * sign - 8.0 * k3 * sign) * (av - 2.0);
-            };
-            y = x + (float) ((dfet (x) - dfet (e.satPrevX)) / ((double) x - (double) e.satPrevX));
-        }
-        else
-        {
-            const float m = useAdaa ? 0.5f * (x + e.satPrevX) : x;
-            const float cm = clampf (m, -2.0f, 2.0f);
-            y = x + k2 * (cm * cm) - k3 * (cm * cm * cm);
-        }
-        e.satPrevX = x;
-        const float out = y - e.dcBlockX + dcBlockAlpha * e.dcBlockY;
-        e.dcBlockX = y;
-        e.dcBlockY = out;
-        return out;
-    }
-
-    // VCA / Punch odd-order saturation (+ 1st-order ADAA at 1x)
-    const float k3 = (style == CompStyle::Punch ? 0.032f : 0.028f) * drive;
-    float out = 0.0f;
-    if (useAdaa && std::fabs (x - e.satPrevX) > 1.0e-5f)
-    {
-        auto d3 = [k3] (double v) {
-            const double av = std::fabs (v);
-            if (av <= 2.0)
-                return -0.25 * k3 * v * v * v * v;
-            return -4.0 * k3 - 8.0 * k3 * (av - 2.0);
-        };
-        out = x + (float) ((d3 (x) - d3 (e.satPrevX)) / ((double) x - (double) e.satPrevX));
+        const double p = st.tubePrevW, dw = w - p;
+        y = std::fabs (dw) > 1.0e-6 ? (F (w) - F (p)) / dw + 0.5 * dw : w + f (0.5 * (w + p)) - 0.5 * (w + p);
     }
     else
     {
-        const float m = useAdaa ? 0.5f * (x + e.satPrevX) : x;
-        const float cm = clampf (m, -2.0f, 2.0f);
-        out = x - k3 * (cm * cm * cm);
+        y = f (w);
     }
-    e.satPrevX = x;
+    st.tubePrevW = (float) w;
+    st.tubeBias = st.tubeBias * tubeRel - (w > 0.0 ? tubeCharge * sag * (float) w : 0.0f);
+    return (float) ((y - st.tubeBias) / kT); // the bias offset itself is removed by the coupling-cap DC block
+}
+
+float Compressor::transformer (float x, AnalogState& st, float core, float hyst) const noexcept
+{
+    // Output transformer: the core flux is the (leaky) integral of the voltage, so lows push it much harder than highs.
+    // The excess magnetising current (core saturation + a small hysteresis loop) drops across the source impedance.
+    // phi = 1 at 0 dBFS / 40 Hz.
+    constexpr float hw = 0.05f; // hysteresis width (flux units)
+    st.phi = st.phi * xfLeak + xfInt * x;
+    st.play = clampf (st.play, st.phi - hw, st.phi + hw);
+    const float h = core * (st.phi - std::tanh (st.phi)) + hyst * (st.phi - st.play);
+    return x - h;
+}
+
+namespace
+{
+// FET attenuator circuit (1176-style topology): Vin -> Rs -> drain node; JFET from drain to ground in parallel with the
+// next stage's input (Rl); gate = control voltage + k * drain voltage. Values are chosen to land in the original's
+// published "< 0.5 % THD with limiting" range, not copied from a schematic.
+constexpr double kFetRs = 47.0e3, kFetRl = 1.0e6;   // series resistor, next-stage load (ohms)
+constexpr double kFetBeta = 1.3e-3, kFetVp = -1.5;  // JFET transconductance (A/V^2), pinch-off (V)
+constexpr double kFetK = 0.5 * (1.0 - 0.06);        // drain-to-gate feedback: 0.5 would cancel the square-law term exactly
+constexpr double kFetVfs = 0.0085;                  // volts at the FET input for digital full scale
+constexpr double kFetG0 = 1.0 / (1.0 + kFetRs / kFetRl);
+} // namespace
+
+float Compressor::fetAttenuator (float x, float gain) noexcept
+{
+    // Shichman-Hodges JFET, symmetric in drain/source: Id = beta [max(0, Vgs - Vp)^2 - max(0, Vgd - Vp)^2]
+    // (covers the triode region and pinch-off on either half-wave). Small-signal conductance is 2 beta (Vc - Vp), so the
+    // control voltage is set from the gain the compressor's gain computer asked for; the circuit then adds its own
+    // distortion: the residual square-law term (feedback k is not exactly 0.5) and pinch-off on peaks at light GR.
+    if (gain >= 0.9999f)
+        return x; // FET biased far past pinch-off: open circuit, the divider alone (normalised out)
+    const double g = std::max (1.0e-4, (double) gain);
+    const double G = (1.0 / (g * kFetG0) - 1.0 - kFetRs / kFetRl) / kFetRs;
+    const double vc = kFetVp + G / (2.0 * kFetBeta);
+    const double vin = (double) x * kFetVfs;
+    auto id = [vc] (double v, double& dId) {
+        const double gs = std::max (0.0, vc + kFetK * v - kFetVp), gd = std::max (0.0, vc - (1.0 - kFetK) * v - kFetVp);
+        dId = 2.0 * kFetBeta * (gs * kFetK + gd * (1.0 - kFetK));
+        return kFetBeta * (gs * gs - gd * gd);
+    };
+    // KCL at the drain: (vin - v) / Rs = Id(v) + v / Rl. Monotonic in v, so Newton from the linear solution converges fast.
+    double v = vin / (1.0 + kFetRs * (G + 1.0 / kFetRl));
+    for (int it = 0; it < 4; ++it)
+    {
+        double dId = 0.0;
+        const double f = (vin - v) / kFetRs - id (v, dId) - v / kFetRl;
+        const double df = -1.0 / kFetRs - dId - 1.0 / kFetRl;
+        const double step = f / df;
+        v -= step;
+        if (std::fabs (step) < 1.0e-12) break;
+    }
+    return (float) (v / (kFetG0 * kFetVfs));
+}
+
+float Compressor::dcBlock (float x, AnalogState& st) const noexcept
+{
+    const float out = x - st.dcX + dcBlockAlpha * st.dcY;
+    st.dcX = x;
+    st.dcY = out;
     return out;
+}
+
+float Compressor::saturateStyle (float x, int, ChannelEnvelope& e, CompStyle style, float grDb, bool useAdaa) noexcept
+{
+    if (style == CompStyle::Clean || style == CompStyle::Mastering)
+        return x; // bit-pure digital paths
+
+    // How hard the gain cell is working: 0 at no gain reduction, -> 1 at deep reduction.
+    const float cell = grDb > 0.0f ? 1.0f - dbToLin (-grDb) : 0.0f;
+    auto& st = e.colour;
+    float y = x;
+    switch (style)
+    {
+        case CompStyle::Vca:    // log/antilog VCA (low, odd) -> console output transformer
+            y = gainCell (y, cell, 0.0f, -0.020f, st, useAdaa);
+            y = transformer (y, st, 0.040f, 0.0020f);
+            break;
+        case CompStyle::Punch:  // hotter VCA bus amp -> transformer
+            y = gainCell (y, cell, 0.004f, -0.028f, st, useAdaa);
+            y = transformer (y, st, 0.050f, 0.0020f);
+            break;
+        case CompStyle::Opto:   // the light-dependent resistor is linear: colour comes from the triode make-up stage + iron
+            y = tubeStage (y, st, 0.30f, 1.6f, 0.7f, 0.30f, useAdaa);
+            y = transformer (y, st, 0.050f, 0.0025f);
+            break;
+        case CompStyle::Fet:    // FET attenuator circuit (solved per sample) -> class-A line amp -> transformer
+            // The attenuator circuit replaces the plain gain multiply: undo it and let the FET circuit apply the gain.
+            if (grDb > 0.0f)
+            {
+                const float g = dbToLin (-grDb);
+                y = fetAttenuator (x / g, g);
+            }
+            y = tubeStage (y, st, 0.15f, 1.3f, 0.9f, 0.10f, useAdaa);
+            y = transformer (y, st, 0.060f, 0.0025f);
+            break;
+        case CompStyle::VariMu: // remote-cutoff tube cell (odd, strong with GR) -> push-pull output stage -> iron
+            y = gainCell (y, cell, 0.008f, -0.250f, st, useAdaa);
+            y = tubeStage (y, st, 0.30f, 1.0f, 1.0f, 0.0f, useAdaa); // push-pull: both halves sag alike, no asymmetry
+            y = transformer (y, st, 0.070f, 0.0030f);
+            break;
+        default:
+            break;
+    }
+    return dcBlock (y, st);
 }
 
 float Compressor::driveStage (float x, ChannelEnvelope& e, bool useAdaa) noexcept
@@ -876,10 +933,13 @@ float Compressor::driveStage (float x, ChannelEnvelope& e, bool useAdaa) noexcep
     double yu = 0.0;
     if (ch == Character::Transformer)
     {
-        // Core saturation hits the low band only; the highs above ~120 Hz pass through clean.
-        e.driveLp += driveLpAlpha * ((float) u - e.driveLp);
-        const double lo = e.driveLp;
-        yu = (u - lo) + std::tanh (1.5 * lo) / 1.5;
+        // Same iron model as the styles, driven hard: lows saturate the core, highs pass clean.
+        yu = transformer ((float) u, e.driveAn, 0.25f, 0.004f);
+    }
+    else if (ch == Character::Tube)
+    {
+        // Triode with grid conduction and bias sag (unity small-signal gain in the scaled domain).
+        yu = tubeStage ((float) u, e.driveAn, 1.0f, 1.6f, 0.7f, 0.35f, useAdaa);
     }
     else if (useAdaa)
     {
@@ -901,13 +961,8 @@ float Compressor::driveStage (float x, ChannelEnvelope& e, bool useAdaa) noexcep
     e.drivePrevU = (float) u;
 
     float y = (float) (yu / k);
-    if (ch == Character::Tube || ch == Character::Diode)
-    {
-        const float out = y - e.driveDcX + driveDcAlpha * e.driveDcY;
-        e.driveDcX = y;
-        e.driveDcY = out;
-        y = out;
-    }
+    if (ch != Character::Tape)
+        y = dcBlock (y, e.driveAn);
     const float amount = std::min (1.0f, sDriveDb); // fade in over the first dB so 0 -> 0.1 dB is seamless
     return x + amount * (y - x);
 }
@@ -1121,7 +1176,6 @@ void Compressor::updateBallistics (double rate, CompStyle style)
     const double safeRate = std::max (8000.0, rate);
     dcBlockAlpha   = (float) std::exp (-2.0 * std::numbers::pi * 5.0 / safeRate);
     optoDetAlpha   = (float) std::exp (-2.0 * std::numbers::pi * 1200.0 / safeRate);
-    vcaLfAlpha     = (float) (1.0 - std::exp (-2.0 * std::numbers::pi * 220.0 / safeRate));
     punchOnsetInc  = 1.0f / std::max (1.0f, (float) (0.0015 * safeRate));
     punchOnsetDecay = (float) std::exp (-1.0 / std::max (1.0, 0.040 * safeRate));
     const float optoScale = (float) (48000.0 / safeRate);
@@ -1130,8 +1184,11 @@ void Compressor::updateBallistics (double rate, CompStyle style)
     autoChargeUp   = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.065 * safeRate)));
     autoChargeFast = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.015 * safeRate)));
     autoChargeIdle = (float) std::exp (-1.0 / std::max (1.0, 0.350 * safeRate));
-    driveLpAlpha   = (float) (1.0 - std::exp (-2.0 * std::numbers::pi * 120.0 / safeRate));
     driveDcAlpha   = dcBlockAlpha;
+    xfLeak         = (float) std::exp (-2.0 * std::numbers::pi * 3.0 / safeRate);  // flux integrator leak (3 Hz)
+    xfInt          = (float) (2.0 * std::numbers::pi * 40.0 / safeRate);           // phi = 1 at 0 dBFS, 40 Hz
+    tubeRel        = (float) std::exp (-1.0 / (0.150 * safeRate));                 // grid-leak bias recovery
+    tubeCharge     = (float) (1.0 - std::exp (-1.0 / (0.0005 * safeRate)));       // grid conduction charging
 }
 
 float Compressor::computeDynamicGrSample (int, ChannelEnvelope& e, float detDb, float rmsLin,

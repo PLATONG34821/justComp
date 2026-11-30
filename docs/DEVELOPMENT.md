@@ -105,6 +105,18 @@ again to re-test or match a reference after reopening a project).
     `Mastering` bit-pure crest-switched release, `Punch` S-curve onset, `Vari-Mu` level-dependent
     ratio) with switchable Feed-Forward / Feedback detection, program-dependent Auto-Release, and
     tunable Peak / RMS release stages and crest threshold.
+  - Analog component models behind the coloured styles, always on and level-dependent like hardware:
+    gain-cell distortion that grows with gain reduction (FET: 2nd harmonic; VCA: low, odd; Vari-Mu:
+    strong, odd), triode make-up / push-pull output stages with grid-leak bias sag, and an output
+    transformer whose core flux saturates in the lows (with a small hysteresis loop). Opto's cell is
+    linear, as a light-dependent resistor is; its colour comes from the tube and iron. `FET` goes a
+    step further: its gain is applied by a circuit model of a 1176-style attenuator (series resistor
+    into a Shichman-Hodges JFET with drain-to-gate feedback), solved per sample with Newton's method,
+    so its distortion (worst at light gain reduction, mostly 2nd harmonic, < 0.5 % THD with limiting
+    like the original's spec) comes from the circuit equation. Its part values are chosen, not copied
+    from a schematic. Clean and
+    Mastering stay bit-pure. These are physics-based component models, not measured emulations of
+    specific hardware units.
   - 5 modes (`Compress`, `Expand`, `Upward` with noise `Floor`, `Inflate`, `Shape`), `Hold`
     (0–500 ms), `Range` (0–48 dB), peak/RMS detector blend (`RMS Mix` + `RMS Length` 1–300 ms).
   - 16-band zero-latency 64-bit TPT SVF spectral taming / external spectral ducking (keyed through the

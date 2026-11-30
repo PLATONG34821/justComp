@@ -21,8 +21,8 @@ are listed under **just**.
 - **5 modes & 7 styles:** Compress, Expand (gate), Upward, Inflate and Shape; Clean, VCA, Opto, FET, Mastering, Punch and Vari-Mu characters, with optional Feedback detection, Auto-Release and tunable Peak / RMS release and crest
 - **Spectral:** 16-band zero-latency dynamic EQ that tames resonances (or ducks only the frequencies a sidechain key occupies), with Low / High range, Tilt and Selectivity, and its live band cuts drawn on the spectrum
 - **Color:** Drive stage (Tube, Diode, Tape or Transformer) before or after the compressor, soft clipper, and a true-peak ceiling that keeps inter-sample peaks under the ceiling
-- **Sidechain & routing:** 5-band sidechain EQ (HPF, LPF, two bells and a high shelf) with a live spectrum, external sidechain (with Smart Ducking when learned), MIDI note trigger, host tempo-synced pumping (1/1 to 1/16, triplets, phase), L/R, M/S, Mid Only or Side Only processing, 0–100% stereo link, and mono to 7.1.2 surround (the LFE stays out of the linked detector)
-- **Output & workflow:** ±24 dB Input and Output trims, −20 to +20 ms lookahead, 1x–16x oversampling (Linear or zero-latency Minimum phase), automatic LUFS loudness matching, Output / Delta / Sidechain listen, Undo / Redo, A/B compare, and 22 factory presets plus your own
+- **Sidechain & routing:** 5-band sidechain EQ (HPF, LPF, two bells and a high shelf) with a live spectrum, external sidechain (with Smart Ducking when learned), MIDI note trigger, host tempo-synced pumping (1/1 to 1/16, triplets, phase) and Release Sync (release locked to note values), L/R, M/S, Mid Only or Side Only processing, 0–100% stereo link, and mono to 7.1.2 surround (the LFE stays out of the linked detector)
+- **Output & workflow:** ±24 dB Input and Output trims, −20 to +20 ms lookahead, 1x–16x oversampling (Linear or zero-latency Minimum phase), automatic LUFS loudness matching, Output / Delta / Sidechain listen, Undo / Redo, A/B compare, and 26 factory presets plus your own
 
 | Learning | AI | Auto-Ride |
 |:---:|:---:|:---:|

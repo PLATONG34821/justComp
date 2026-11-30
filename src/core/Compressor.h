@@ -298,6 +298,15 @@ private:
         float processSample (float x) noexcept;
     };
 
+    /** Per-channel state of the analog component models (gain cell, tube stage, output transformer). */
+    struct AnalogState
+    {
+        float cellPrev = 0.0f;               // gain-cell ADAA memory
+        float tubePrevW = 0.0f, tubeBias = 0.0f; // tube grid voltage (ADAA) and grid-leak bias sag
+        float phi = 0.0f, play = 0.0f;       // transformer core flux and hysteresis (play operator)
+        float dcX = 0.0f, dcY = 0.0f;        // coupling-capacitor DC block
+    };
+
     struct ChannelEnvelope
     {
         float peakHold = 0.0f;
@@ -308,17 +317,15 @@ private:
         float optoTailGrDb = 0.0f; // 3rd long LDR release stage (~2.5 s)
         float optoMemory = 0.0f;   // charges under sustained compression in Opto mode
         float optoDetLp = 0.0f;    // Opto photocell HF emphasis 1-pole state
-        float vcaLfState = 0.0f;   // VCA LF transformer saturation pre-emphasis state
         float punchOnset = 0.0f;   // Punch S-curve transient onset hold-off state
         float autoRelCharge = 0.0f; // program-dependent / Mastering crest release inertia
         float fbPrevOut = 0.0f;    // z^-1 compressed sample for true feedback topology
-        float satPrevX = 0.0f;     // ADAA state for style saturator
+        AnalogState colour {};     // style colour chain
+        AnalogState driveAn {};    // Drive stage Tube / Transformer models
         float clipPrevX = 0.0f;    // ADAA state for output soft clipper
         float drivePrevU = 0.0f;   // ADAA state for the drive stage (pre-scaled domain)
-        float driveLp = 0.0f;      // Transformer low-band split state
         float driveDcX = 0.0f, driveDcY = 0.0f;
         int holdLeft = 0;          // samples left before release may start
-        float dcBlockX = 0.0f, dcBlockY = 0.0f;
 
         void reset() { *this = {}; }
     };
@@ -408,6 +415,11 @@ private:
     static float spectralApply (SpectralChannel& sp, float x) noexcept;
     void updateSpectralWeights();
     float driveStage (float x, ChannelEnvelope& e, bool useAdaa) noexcept;
+    static float gainCell (float x, float cellAmount, float c2, float c3, AnalogState& st, bool useAdaa) noexcept;
+    float tubeStage (float x, AnalogState& st, float kT, float kPos, float kNeg, float sag, bool useAdaa) const noexcept;
+    float transformer (float x, AnalogState& st, float core, float hyst) const noexcept;
+    float dcBlock (float x, AnalogState& st) const noexcept;
+    static float fetAttenuator (float x, float gain) noexcept;
     float computeDynamicGrSample (int ch, ChannelEnvelope& e, float detDb, float rmsLin,
                                   const CompParams& curve, int holdSamples, bool fbActive, float fbSlopeScale) noexcept;
     float saturateStyle (float x, int ch, ChannelEnvelope& e, CompStyle style, float grDb, bool useAdaa) noexcept;
@@ -444,13 +456,14 @@ private:
     float detReleaseAlpha = 0.99f, rmsAlpha = 0.99f, longRmsAlpha = 0.999f;
     float specEnvAlpha = 0.99f, specTargetSmooth = 0.98f;
     float dcBlockAlpha = 0.9993f, optoChargeUp = 0.0004f, optoChargeDown = -0.00015f;
-    float optoDetAlpha = 0.85f, vcaLfAlpha = 0.03f, punchOnsetInc = 0.015f, punchOnsetDecay = 0.999f;
+    float optoDetAlpha = 0.85f, punchOnsetInc = 0.015f, punchOnsetDecay = 0.999f;
     float mastSideHpAlpha = 0.985f, mastSideHpState = 0.0f;
     float autoChargeUp = 0.00032f, autoChargeFast = 0.00139f, autoChargeIdle = 0.99994f;
     float cachedRmsLengthMs = -1.0f;
     float cachedPeakRelMs = -1.0f, cachedRmsRelMs = -1.0f;
     float crestThresholdLin = 2.29f;
-    float driveLpAlpha = 0.015f, driveDcAlpha = 0.9993f, tpRelCoeff = 0.9995f;
+    float driveDcAlpha = 0.9993f, tpRelCoeff = 0.9995f;
+    float xfLeak = 0.9996f, xfInt = 0.005f, tubeRel = 0.9999f, tubeCharge = 0.04f; // analog model rate coefficients
     std::array<float, kSpectralBands> specDetWeight {}, specCutWeight {};
     float specPokeOffsetDb = 2.5f, specEqKScale = 1.0f;
     CompParams specWeightsFor {};

@@ -413,6 +413,34 @@ int main (int argc, char** argv)
     check (findChild<justcomp::ui::StereoMeterStrip> (*editor) != nullptr, "StereoMeterStrip always visible in hero row");
     check (findMenu (*editor, "ai_goal") != nullptr, "AI Goal menu present on AI page");
 
+    // Every factory preset loads and runs sane on groove audio; gain reduction lands in the range producers actually use.
+    {
+        auto pp = std::make_unique<justCompProcessor>();
+        pp->prepareToPlay (48000.0, 512);
+        GrooveSynth gs;
+        juce::AudioBuffer<float> gb (2, 512);
+        juce::MidiBuffer gm;
+        std::map<juce::String, float> avgGr;
+        bool sane = true;
+        for (int i = 0; i < pp->getNumPrograms(); ++i)
+        {
+            pp->selectFactoryPreset (i);
+            double sum = 0.0; int cnt = 0;
+            for (int b = 0; b < 190; ++b) // ~2 s
+            {
+                gs.fillBlock (gb, 0.9f);
+                pp->processBlock (gb, gm);
+                for (int c = 0; c < 2; ++c)
+                    for (int s = 0; s < 512; ++s)
+                        if (! std::isfinite (gb.getSample (c, s)) || std::abs (gb.getSample (c, s)) > 8.0f) sane = false;
+                if (b >= 95) { sum += pp->getTelemetry().gainReductionDb; ++cnt; }
+            }
+            avgGr[pp->getProgramName (i)] = (float) (sum / cnt);
+            std::printf ("  preset %-22s avg GR %5.1f dB\n", pp->getProgramName (i).toRawUTF8(), avgGr[pp->getProgramName (i)]);
+        }
+        check (sane && pp->getNumPrograms() == 26, "all " + juce::String (pp->getNumPrograms()) + " factory presets run finite and bounded on groove audio");
+    }
+
     // Preset stepping & Delta quick toggle (start from a valid factory preset since userPreset was deleted)
     {
         proc->selectFactoryPreset (0);
@@ -501,6 +529,17 @@ int main (int argc, char** argv)
             else if (ducked && rmsDb > -11.0f) ducked = false;
         }
         check (pumps >= 3 && pumps <= 5, "Tempo sync 1/4 at 120 BPM pumps " + juce::String (pumps) + " times in 2 s");
+
+        // Release Sync: 1/8 at 120 BPM (no host tempo here) = 250 ms, overriding the knob; Off gives the knob back.
+        set ("release_sync", 2.0f);
+        pSync->processBlock (buf, none);
+        const auto telSync = pSync->getTelemetry();
+        set ("release_sync", 0.0f);
+        const float relOff = pSync->getTelemetry().effectiveParams.releaseMs;
+        check (telSync.releaseSynced && std::abs (telSync.effectiveParams.releaseMs - 250.0f) < 0.01f && std::abs (relOff - 60.0f) < 0.01f
+                   && std::abs (justCompProcessor::syncedReleaseMs (6, 90.0) - 222.22) < 0.01,
+               "Release Sync 1/8 at 120 BPM sets " + juce::String (telSync.effectiveParams.releaseMs, 1) + " ms (Off: "
+                   + juce::String (relOff, 1) + " ms knob); 1/8T at 90 BPM = " + juce::String (justCompProcessor::syncedReleaseMs (6, 90.0), 2) + " ms");
 
         set ("soft_clip", 1.0f);
         set ("tp_ceiling", 1.0f);

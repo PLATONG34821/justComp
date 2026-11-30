@@ -1079,15 +1079,23 @@ int main()
         // 4. Residual ADAA: at 1x with Mix 50% the clipper and saturators stay bit-transparent (no half-sample comb)
         //    below the knee, and still cut aliasing when clipping hard.
         {
-            Compressor c; c.prepare (sr);
-            CompParams cp = plain; cp.style = CompStyle::Fet; cp.thresholdDb = 0.0f; cp.softClip = true; cp.mix = 0.5f;
-            c.setParams (cp, true);
-            auto l = sine (-6.0f, 15000.0, sr / 4), r = l;
-            const auto ref = l;
-            c.process (l.data(), r.data(), l.size());
+            auto run15k = [&] (CompStyle style) {
+                Compressor c; c.prepare (sr);
+                CompParams cp = plain; cp.style = style; cp.thresholdDb = 0.0f; cp.softClip = true; cp.mix = 0.5f;
+                c.setParams (cp, true);
+                auto l = sine (-6.0f, 15000.0, sr / 4), r = l;
+                c.process (l.data(), r.data(), l.size());
+                return l;
+            };
+            const auto ref = sine (-6.0f, 15000.0, sr / 4);
+            const auto clean = run15k (CompStyle::Clean);
             float maxErr = 0.0f;
-            for (std::size_t i = 0; i < l.size(); ++i) maxErr = std::max (maxErr, std::fabs (l[i] - ref[i]));
-            check (maxErr < 1.0e-6f, "Mix 50% at 1x: 15 kHz below the clip knee passes untouched (max error " + std::to_string (maxErr) + ")");
+            for (std::size_t i = 0; i < clean.size(); ++i) maxErr = std::max (maxErr, std::fabs (clean[i] - ref[i]));
+            // A half-sample comb at 50% Mix would dip 15 kHz by ~1.1 dB; FET's always-on tube/iron colour must not.
+            const double fetDb = toneDb (run15k (CompStyle::Fet), ref.size() / 2, ref.size(), 15000.0) + 6.0;
+            check (maxErr < 1.0e-6f && std::fabs (fetDb) < 0.05,
+                   "Mix 50% at 1x: clipper passes 15 kHz below the knee bit-exact (max error " + std::to_string (maxErr)
+                       + "), FET colour keeps it at " + std::to_string (fetDb) + " dB (no half-sample comb)");
 
             auto aliasDb = [&] (bool adaa) {
                 // 7 kHz at +6 dB into the clipper: the 7th harmonic (49 kHz) folds to 1 kHz at 48 kHz.
@@ -1272,6 +1280,79 @@ int main()
                    "Learn dry-run solve: " + std::to_string (pred.measuredGrDb) + " dB measured vs " + std::to_string (target)
                        + " dB target in " + std::to_string (secs) + " s");
         }
+    }
+
+    std::printf ("8. Analog component models (gain cells, tube stages, output transformer)\n");
+    {
+        // Harmonics (dB re fundamental) and THD of a 1 s tone through a style, with optional gain reduction.
+        struct Thd { double h2, h3, thd; };
+        auto measure = [&] (CompStyle style, float levelDb, double hz, float thrDb) {
+            Compressor c; c.prepare (sr);
+            CompParams p; p.style = style; p.autoLufsMatch = false; p.thresholdDb = thrDb; p.ratio = 4.0f; p.kneeDb = 0.0f;
+            p.attackMs = 10.0f; p.releaseMs = 200.0f; p.scHpfHz = 20.0f;
+            c.setParams (p, true);
+            std::vector<float> l ((std::size_t) sr), r;
+            const float a = std::pow (10.0f, levelDb / 20.0f);
+            for (int i = 0; i < sr; ++i) l[(std::size_t) i] = a * (float) std::sin (2.0 * std::numbers::pi * hz * i / sr);
+            r = l;
+            c.process (l.data(), r.data(), l.size());
+            auto bin = [&] (double f) {
+                const double w = 2.0 * std::numbers::pi * f / sr, cw = 2.0 * std::cos (w);
+                double s1 = 0.0, s2 = 0.0;
+                for (std::size_t i = l.size() / 2; i < l.size(); ++i) { const double s0 = l[i] + cw * s1 - s2; s2 = s1; s1 = s0; }
+                return 20.0 * std::log10 (std::sqrt (s1 * s1 + s2 * s2 - cw * s1 * s2) + 1.0e-12);
+            };
+            const double f0 = bin (hz);
+            Thd t { bin (2 * hz) - f0, bin (3 * hz) - f0, 0.0 };
+            double sum = 0.0;
+            for (int k = 2; k <= 5; ++k) sum += std::pow (10.0, (bin (k * hz) - f0) / 10.0);
+            t.thd = 100.0 * std::sqrt (sum);
+            return t;
+        };
+        auto pct = [] (double v) { return std::to_string (v).substr (0, 5) + "%"; };
+
+        const auto vcaLow = measure (CompStyle::Vca, -6.0f, 40.0, 0.0f), vcaMid = measure (CompStyle::Vca, -6.0f, 1000.0, 0.0f);
+        check (vcaLow.thd > 0.03 && vcaMid.thd < 0.005 && vcaLow.h3 > vcaLow.h2 + 20.0,
+               "VCA: output iron colours the lows only (40 Hz " + pct (vcaLow.thd) + ", 1 kHz " + pct (vcaMid.thd) + ", odd harmonics)");
+
+        // FET attenuator circuit (solved per sample): the FET is barely on at light GR, so peaks pinch it off -> most
+        // distortion there, cleaner as it turns on harder; mostly 2nd harmonic; within the original's < 0.5 % spec.
+        const auto fet0 = measure (CompStyle::Fet, -6.0f, 1000.0, 0.0f);
+        const auto fetLight = measure (CompStyle::Fet, -6.0f, 1000.0, -10.0f), fetDeep = measure (CompStyle::Fet, -6.0f, 1000.0, -30.0f);
+        double worst = 0.0;
+        for (double hz : { 100.0, 1000.0, 10000.0 })
+            for (float thr : { -10.0f, -14.0f, -20.0f, -30.0f })
+                worst = std::max (worst, measure (CompStyle::Fet, -6.0f, hz, thr).thd);
+        check (fetLight.thd > 2.0 * fet0.thd && fetDeep.thd < 0.5 * fetLight.thd && fetLight.h2 > fetLight.h3 + 20.0 && worst < 0.5,
+               "FET circuit: " + pct (fet0.thd) + " idle, " + pct (fetLight.thd) + " at light GR, " + pct (fetDeep.thd)
+                   + " at deep GR (mostly 2nd); worst case " + pct (worst) + " with limiting (spec < 0.5%)");
+        {
+            Compressor c; c.prepare (sr);
+            CompParams p; p.style = CompStyle::Fet; p.autoLufsMatch = false; p.thresholdDb = -26.0f; p.ratio = 4.0f; p.kneeDb = 0.0f;
+            p.attackMs = 10.0f; p.releaseMs = 300.0f; p.scHpfHz = 20.0f;
+            c.setParams (p, true);
+            std::vector<float> l ((std::size_t) sr), r;
+            for (int i = 0; i < sr; ++i) l[(std::size_t) i] = 0.25f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * i / sr);
+            r = l;
+            const auto bm = c.process (l.data(), r.data(), l.size());
+            const double outDb = 20.0 * std::log10 (rmsRange (l, l.size() / 2, l.size()) * std::sqrt (2.0));
+            const double err = outDb - (-12.04 - bm.gainReductionDb);
+            check (std::fabs (err) < 0.1, "FET circuit applies the requested " + std::to_string (bm.gainReductionDb).substr (0, 4)
+                                              + " dB GR to within " + std::to_string (err).substr (0, 5) + " dB");
+        }
+
+        const auto optoQuiet = measure (CompStyle::Opto, -18.0f, 1000.0, 0.0f), optoHot = measure (CompStyle::Opto, -6.0f, 1000.0, 0.0f);
+        check (optoHot.h2 > optoHot.h3 + 10.0 && optoHot.thd > 4.0 * optoQuiet.thd && optoQuiet.thd < 0.1,
+               "Opto: triode make-up stage, 2nd-harmonic dominant and level-dependent (" + pct (optoQuiet.thd) + " at -18 dBFS, "
+                   + pct (optoHot.thd) + " at -6 dBFS)");
+
+        const auto mu0 = measure (CompStyle::VariMu, -6.0f, 1000.0, 0.0f), muGr = measure (CompStyle::VariMu, -6.0f, 1000.0, -16.0f);
+        check (mu0.h3 > mu0.h2 + 20.0 && muGr.thd > mu0.thd,
+               "Vari-Mu: push-pull stage is odd-harmonic (H3 " + std::to_string ((int) mu0.h3) + " dB vs H2 " + std::to_string ((int) mu0.h2)
+                   + " dB) and distortion rises with GR (" + pct (mu0.thd) + " -> " + pct (muGr.thd) + ")");
+
+        const auto clean = measure (CompStyle::Clean, -6.0f, 40.0, 0.0f), mast = measure (CompStyle::Mastering, -6.0f, 40.0, 0.0f);
+        check (clean.thd < 1.0e-4 && mast.thd < 1.0e-4, "Clean and Mastering stay digitally pure (no analog colour)");
     }
 
     std::printf ("6. CPU Benchmark (10 s stereo @ 48 kHz, VCA, 5 ms lookahead, full SC EQ)\n");
