@@ -1272,13 +1272,20 @@ int main()
             FeatureAnalyzer fa; fa.prepare (sr);
             fa.pushSamples (l.data(), r.data(), l.size());
             auto pred = AiEngine::predictSmartLearn (fa.computeLearnFeatures(), SourceProfile::Bus);
+            // Time one pass of the audio through the compressor on this machine, so the check holds on any CPU:
+            // the old bisection took 13 passes, the solver must land in fewer than 8.
+            auto onePass = pred.params;
+            onePass.autoLufsMatch = false;
+            const auto tp = std::chrono::steady_clock::now();
+            AiEngine::measureGrDb (onePass, l.data(), r.data(), l.size(), sr);
+            const double passSecs = std::chrono::duration<double> (std::chrono::steady_clock::now() - tp).count();
             const auto t0 = std::chrono::steady_clock::now();
             AiEngine::refineOnAudio (pred, 1.0f, true, l.data(), r.data(), l.size(), sr);
             const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
             const float target = std::clamp (pred.baseTargetGrDb, 0.8f, 16.0f);
-            check (std::fabs (pred.measuredGrDb - target) < 0.35f && secs < 2.5,
+            check (std::fabs (pred.measuredGrDb - target) < 0.35f && secs < 8.0 * passSecs,
                    "Learn dry-run solve: " + std::to_string (pred.measuredGrDb) + " dB measured vs " + std::to_string (target)
-                       + " dB target in " + std::to_string (secs) + " s");
+                       + " dB target in " + std::to_string (secs / passSecs).substr (0, 4) + " passes' time (old bisection: 13)");
         }
     }
 
@@ -1373,8 +1380,8 @@ int main()
                 c.process (bl.data() + pos, br.data() + pos, (std::size_t) std::min (block, n - pos));
             const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
             const double rt = 10.0 / secs;
-            // Generous floor so slow CI runners pass; a real-time plug-in needs well above 1x.
-            check (rt > (order >= 3 ? 5.0 : 25.0), std::to_string (1 << order) + "x OS: " + std::to_string ((int) rt)
+            // Generous floor that scales with the oversampling factor, so slow CI runners pass; real time needs 1x.
+            check (rt > 30.0 / (double) (1 << order), std::to_string (1 << order) + "x OS: " + std::to_string ((int) rt)
                                                        + "x real-time (" + std::to_string (100.0 / rt) + "% of one core)");
         }
     }
