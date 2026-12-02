@@ -1,3 +1,4 @@
+#include "StateParameters.h"
 #include "PluginProcessor.h"
 #include "../io/SupportPaths.h"
 
@@ -1507,20 +1508,14 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
     if (!xml.hasTagName (apvts.state.getType())) return;
 
     auto tree = juce::ValueTree::fromXml (xml);
+    justcomp::sanitizeStateParameters (*this, tree);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     {
         const juce::ScopedLock sl (stateLock);
         restoreLearnedFromTree (tree, false);
     }
     apvts.replaceState (tree);
-    // replaceState skips params whose snapped value already matches (e.g. a bool sitting at a raw 0.74),
-    // which leaves them unrestored; push every saved value explicitly.
-    for (auto* param : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
-            if (const auto child = apvts.state.getChildWithProperty ("id", rp->paramID); child.hasProperty ("value"))
-                if (const float norm = rp->convertTo0to1 ((float) child.getProperty ("value"));
-                    std::abs (rp->getValue() - norm) > 1.0e-6f)
-                    rp->setValueNotifyingHost (norm);
+    justcomp::restoreStateParameters (*this, apvts.state);
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
     if (snapDsp) // host restore; signal audio thread to snap DSP without racing processBlock
     {

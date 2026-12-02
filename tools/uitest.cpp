@@ -1,3 +1,6 @@
+#include "UiTest.h"
+#include "StateChecks.h"
+using namespace justtest;
 // justcomp_uitest <output_folder>: drives the real v0.2 plug-in processor and editor without a DAW.
 // Renders Retina PNG screenshots, verifies Smart Learn (Option A + Pro DSP selection), Live Auto-Ride
 // (Option C), closed-loop LUFS matching, Pro DSP footer bar (Clean/VCA/Opto/FET, Lookahead PDC,
@@ -17,29 +20,13 @@
 namespace
 {
 
-void snapshot (juce::Component& c, const juce::File& f)
-{
-    auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
-    f.deleteFile();
-    juce::FileOutputStream out (f);
-    juce::PNGImageFormat().writeImageToStream (img, out);
-    std::printf ("  snapshot %s\n", f.getFullPathName().toRawUTF8());
-}
 
-void pumpMs (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
 
-template <typename T>
-T* findChild (juce::Component& parent, const std::function<bool (T&)>& pred = {})
-{
-    for (auto* c : parent.getChildren())
-        if (auto* t = dynamic_cast<T*> (c); t != nullptr && (!pred || pred (*t))) return t;
-    return nullptr;
-}
 
-juce::Button* findButton (juce::Component& parent, const juce::String& name)
-{
-    return findChild<juce::Button> (parent, [&] (juce::Button& b) { return b.getName() == name; });
-}
+
+
+
+
 
 justcomp::ui::ChoiceMenu* findMenu (juce::Component& parent, const juce::String& paramId)
 {
@@ -126,6 +113,8 @@ int main (int argc, char** argv)
 
     auto proc = std::make_unique<justCompProcessor>();
     proc->prepareToPlay (48000.0, 512);
+    checkStateSanitation (*proc, "threshold");
+
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc->createEditor());
 
     std::printf ("1. Editor Geometry, Pages & PDC Latency\n");

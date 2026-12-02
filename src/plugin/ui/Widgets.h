@@ -1,3 +1,4 @@
+#include "TabButton.h"
 #pragma once
 
 #include "../PluginProcessor.h"
@@ -64,27 +65,7 @@ private:
     State state;
 };
 
-class TabButton final : public juce::Button
-{
-public:
-    explicit TabButton (const juce::String& name, juce::Colour dot = juce::Colours::transparentBlack)
-        : juce::Button (name), dotColour (dot)
-    {
-    }
 
-    void setDotColour (juce::Colour c)
-    {
-        if (dotColour != c)
-        {
-            dotColour = c;
-            repaint();
-        }
-    }
-    void paintButton (juce::Graphics&, bool over, bool down) override;
-
-private:
-    juce::Colour dotColour;
-};
 
 class DynamicsVisualizer final : public juce::Component
 {

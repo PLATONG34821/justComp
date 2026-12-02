@@ -1,3 +1,4 @@
+#include "AnalyzerChecks.h"
 // justcomp_selftest: deterministic verification of v0.2 Pro DSP + AI features:
 // - Gain computer & Clean/VCA/Opto/FET character topologies
 // - Linear-phase 2x/4x halfband oversampling (exact integer latency + >75 dB SNR) & soft clipper
@@ -45,6 +46,8 @@ double rmsRange (const std::vector<float>& x, std::size_t a, std::size_t b)
 
 int main()
 {
+    checkAnalyzerRecovery<justcomp::FeatureAnalyzer>();
+
     constexpr int sr = 48000;
 
     std::printf ("1. Gain Computer, Topologies (Clean/VCA/Opto/FET) & Soft Clipper\n");
