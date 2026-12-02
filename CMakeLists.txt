@@ -67,6 +67,7 @@ set(JUSTCOMP_PLUGIN_SOURCES
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
     src/plugin/ui/ThemeCore.cpp
+    src/plugin/ui/ThemeButtons.cpp
     src/plugin/ui/Theme.cpp
     src/plugin/ui/Widgets.cpp
     src/io/UpdateCheck.cpp)

@@ -4,6 +4,7 @@
 // Stereo Link, Soft Clip, 1x/2x/4x Oversampling), and DAW state save/reload.
 #include "../src/plugin/PluginEditor.h"
 #include "../src/plugin/PluginProcessor.h"
+#include "../src/io/SupportPaths.h"
 
 #include "Check.h"
 #include <cmath>
@@ -330,7 +331,11 @@ int main (int argc, char** argv)
                proc->parameters().getRawParameterValue ("stereo_mode")->load() > 0.5f,
            "clicking Upward and M/S sets the mode and stereo_mode parameters");
 
-    const auto userPreset = outDir.getChildFile ("uitest.jcpreset");
+    const auto isolatedRoot = justcomp::paths::dataOverride();
+    const auto userPreset = (isolatedRoot == juce::File() ? outDir : proc->userPresetFolder())
+                                .getChildFile ("uitest.jcpreset");
+    if (isolatedRoot != juce::File())
+        check (userPreset.isAChildOf (isolatedRoot), "Default user presets stay inside JUSTCOMP_DATA_DIR");
     check (proc->saveUserPreset (userPreset), "user preset saved to " + userPreset.getFileName());
 
     int deEssIdx = -1;
