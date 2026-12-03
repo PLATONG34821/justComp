@@ -17,6 +17,25 @@ inline float dbToLin (float db) { return std::pow (10.0f, db * 0.05f); }
 
 inline float clampf (float v, float lo, float hi) { return std::max (lo, std::min (hi, v)); }
 
+inline float sanitizeSample (float x) noexcept
+{
+    return std::isfinite (x) ? std::clamp (x, -1.0e6f, 1.0e6f) : 0.0f;
+}
+
+inline void smoothClampSq (float& state, float alpha, float instSq) noexcept
+{
+    const float next = alpha * state + (1.0f - alpha) * instSq;
+    state = std::isfinite (next) ? std::clamp (next, 0.0f, 1.0e14f) : 0.0f;
+}
+
+inline float updatePeakHold (float state, float absX, float releaseAlpha) noexcept
+{
+    const float clamped = std::isfinite (absX) ? std::min (absX, 1.0e7f) : 0.0f;
+    const float decayed = releaseAlpha * state + (1.0f - releaseAlpha) * clamped;
+    const float next = clamped >= state ? clamped : decayed;
+    return std::isfinite (next) ? std::clamp (next, 0.0f, 1.0e7f) : 0.0f;
+}
+
 bool closeTo (float a, float b, float tol) { return std::fabs (a - b) <= tol; }
 bool nearHz (float a, float b) { return std::fabs (a - b) <= 0.001f * std::max (a, b); }
 
@@ -65,7 +84,7 @@ float Compressor::TruePeakChannel::processSample (float x) noexcept
 
 void Compressor::prepare (double sampleRate, int maxChannels)
 {
-    sr = std::max (8000.0, sampleRate);
+    sr = std::isfinite (sampleRate) ? std::clamp (sampleRate, 8000.0, 768000.0) : 48000.0;
     paramSmoothCoeff = std::exp (-1.0f / (float) (0.020 * sr));
 
     // Pre-allocate power-of-two circular buffers for max lookahead at max oversampling (zero RT allocs).
@@ -93,12 +112,14 @@ void Compressor::prepare (double sampleRate, int maxChannels)
         }
         surOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
         surScOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
+        surDryOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
     }
     else
     {
         surround.clear();
         surOs.clear();
         surScOs.clear();
+        surDryOs.clear();
     }
 
     for (int b = 0; b < kSpectralBands; ++b)
@@ -124,7 +145,6 @@ void Compressor::prepare (double sampleRate, int maxChannels)
         specUnityEqCoeffs[(std::size_t) b] = { g, k, a1, a2, a3, 1.0, 0.0, 0.0 };
     }
     specEnvAlpha = std::exp (-1.0f / std::max (1.0f, (float) (0.008 * sr)));
-    specTargetSmooth = std::exp (-4.0f / std::max (1.0f, (float) (0.015 * sr)));
     mastSideHpAlpha = (float) std::exp (-2.0 * std::numbers::pi * 120.0 / sr);
     tpRelCoeff = (float) (1.0 - std::exp (-1.0 / (0.060 * sr))); // 60 ms true-peak ceiling recovery
     specWeightsValid = false;
@@ -145,11 +165,11 @@ void Compressor::setupLufsFilters (double baseSr)
     const auto kw = kWeightingCoefficients (baseSr);
     auto setBq = [] (Biquad& b, const std::array<double, 5>& c)
     {
-        b.b0 = (float) c[0];
-        b.b1 = (float) c[1];
-        b.b2 = (float) c[2];
-        b.a1 = (float) c[3];
-        b.a2 = (float) c[4];
+        b.b0 = c[0];
+        b.b1 = c[1];
+        b.b2 = c[2];
+        b.a1 = c[3];
+        b.a2 = c[4];
         b.reset();
     };
     setBq (kwInShelfL, kw[0]);
@@ -190,6 +210,8 @@ void Compressor::reset()
         o.reset();
     for (auto& o : surScOs)
         o.reset();
+    for (auto& o : surDryOs)
+        o.reset();
     surLufsInPower = 1.0e-6;
     surLufsCompPower = 1.0e-6;
     surLufsSeeded = false;
@@ -202,6 +224,12 @@ void Compressor::reset()
     tp[1].reset();
     oversampler.reset();
     scOversampler.reset();
+    dryAlignOs.reset();
+    prevLookActive = prevScLookActive = prevDryDelayActive = false;
+    prevTpActive = prevExtScOsActive = prevDryOsActive = false;
+    prevSurLookActive = prevSurScLookActive = prevSurDryDelayActive = false;
+    prevSurExtScOsActive = prevSurDryOsActive = false;
+    lastUsedSurround = false;
     std::fill (lookDelayL.begin(), lookDelayL.end(), 0.0f);
     std::fill (lookDelayR.begin(), lookDelayR.end(), 0.0f);
     std::fill (scLookDelayL.begin(), scLookDelayL.end(), 0.0f);
@@ -337,6 +365,13 @@ void Compressor::setParams (const CompParams& p, bool snap)
         lastMinPhaseOs = target.minPhaseOs;
         oversampler.reset();
         scOversampler.reset();
+        dryAlignOs.reset();
+        for (auto& o : surOs)
+            o.reset();
+        for (auto& o : surScOs)
+            o.reset();
+        for (auto& o : surDryOs)
+            o.reset();
     }
 
     if (snap)
@@ -360,7 +395,8 @@ void Compressor::setParams (const CompParams& p, bool snap)
 
 int Compressor::latencyFor (const CompParams& p, double sampleRate)
 {
-    const int look = p.lookaheadMs > 0.0f ? (int) std::round (std::min (p.lookaheadMs, 20.0f) * 0.001 * sampleRate) : 0;
+    const double safeSr = std::isfinite (sampleRate) ? std::clamp (sampleRate, 8000.0, 768000.0) : 48000.0;
+    const int look = p.lookaheadMs > 0.0f ? (int) std::round (std::min (p.lookaheadMs, 20.0f) * 0.001 * safeSr) : 0;
     const int os = StereoOversampler::latencySamples (std::clamp (p.oversamplingOrder, 0, StereoOversampler::kMaxOrder),
                                                       p.minPhaseOs);
     return look + os + (p.softClip && p.truePeakCeiling ? kTpLimiterLatency : 0);
@@ -378,7 +414,7 @@ std::array<float, 16> Compressor::spectralCutsDb() const
         for (std::size_t b = 0; b < out.size(); ++b)
             out[b] = std::max (out[b], -linToDb (std::max (sp.gainLin[b], 1.0e-3f)));
     };
-    if (surround.empty())
+    if (!lastUsedSurround || surround.empty())
     {
         take (specCh[0]);
         take (specCh[1]);
@@ -440,7 +476,6 @@ void Compressor::TruePeakLimiter::reset()
         d.fill (0.0f);
     req.fill (1.0f);
     held.fill (1.0f);
-    heldSum = (float) kSmooth;
     relState = 1.0f;
     pos = 0;
     heldPos = 0;
@@ -474,10 +509,12 @@ void Compressor::TruePeakLimiter::process (float* frame, int numCh, float ceilLi
     for (int k = 0; k < kWindow; ++k)
         h = std::min (h, req[(std::size_t) ((pos - k + kRing) & (kRing - 1))]);
     relState = std::min (h, relState + (1.0f - relState) * relCoeff);
-    heldSum += relState - held[(std::size_t) heldPos];
     held[(std::size_t) heldPos] = relState;
     heldPos = (heldPos + 1) % kSmooth;
-    const float g = 1.0f - amount * (1.0f - std::min (1.0f, heldSum / (float) kSmooth));
+    float sum = 0.0f;
+    for (float v : held)
+        sum += v;
+    const float g = 1.0f - amount * (1.0f - std::min (1.0f, sum / (float) kSmooth));
     const int rd = (pos - kTpLimiterLatency + kRing) & (kRing - 1);
     for (int ch = 0; ch < numCh; ++ch)
         frame[ch] = delay[(std::size_t) ch][(std::size_t) rd] * g;
@@ -626,11 +663,15 @@ void Compressor::updateSidechainFilters (double effectiveSr)
     std::array<SvfCoeffs, kMaxScSections> coeffs;
     const int n = designSidechain (target, effectiveSr, coeffs);
 
+    const bool oldLpfActive = scDesigned.scLpfHz < 19500.0f && scDesigned.scLpfHz < 0.48 * lastScRate;
+    const bool newLpfActive = target.scLpfHz < 19500.0f && target.scLpfHz < 0.48 * effectiveSr;
     const bool layoutChanged = n != scSections || target.scHpfSlope != scDesigned.scHpfSlope ||
                                target.scLpfSlope != scDesigned.scLpfSlope ||
                                (scDesigned.scHpfHz > 20.5f) != (target.scHpfHz > 20.5f) ||
+                               oldLpfActive != newLpfActive ||
                                (std::fabs (scDesigned.scBellDb) > 0.05f) != (std::fabs (target.scBellDb) > 0.05f) ||
-                               (std::fabs (scDesigned.scBell2Db) > 0.05f) != (std::fabs (target.scBell2Db) > 0.05f);
+                               (std::fabs (scDesigned.scBell2Db) > 0.05f) != (std::fabs (target.scBell2Db) > 0.05f) ||
+                               (std::fabs (scDesigned.scShelfDb) > 0.05f) != (std::fabs (target.scShelfDb) > 0.05f);
     for (int i = 0; i < n; ++i)
     {
         scSecL[(size_t) i].c = coeffs[(size_t) i];
@@ -672,14 +713,29 @@ void Compressor::updateSidechainFilters (double effectiveSr)
     specScRate = sr;
 }
 
+Compressor::SidechainCurve Compressor::buildSidechainCurve (const CompParams& p, double sampleRate)
+{
+    SidechainCurve curve;
+    curve.sampleRate = std::isfinite (sampleRate) ? std::clamp (sampleRate, 8000.0, 768000.0) : 48000.0;
+    std::array<SvfCoeffs, kMaxScSections> coeffs;
+    curve.count = designSidechain (p, curve.sampleRate, coeffs);
+    for (int i = 0; i < curve.count; ++i)
+        curve.sections[(size_t) i] = { coeffs[(size_t) i].g, coeffs[(size_t) i].k, coeffs[(size_t) i].m0,
+                                       coeffs[(size_t) i].m1, coeffs[(size_t) i].m2 };
+    return curve;
+}
+
+float Compressor::SidechainCurve::responseDb (double freqHz) const noexcept
+{
+    double db = 0.0;
+    for (int i = 0; i < count; ++i)
+        db += svfMagDb (sections[(size_t) i], freqHz, sampleRate);
+    return (float) db;
+}
+
 float Compressor::sidechainResponseDb (const CompParams& p, double freqHz, double sampleRate)
 {
-    std::array<SvfCoeffs, kMaxScSections> coeffs;
-    const int n = designSidechain (p, sampleRate, coeffs);
-    double db = 0.0;
-    for (int i = 0; i < n; ++i)
-        db += svfMagDb (coeffs[(size_t) i], freqHz, sampleRate);
-    return (float) db;
+    return buildSidechainCurve (p, sampleRate).responseDb (freqHz);
 }
 
 float Compressor::computeGainReductionDb (float inputDb, float thresholdDb, float ratio, float kneeDb, CompStyle style)
@@ -765,7 +821,7 @@ float Compressor::computeGainChangeDb (float inputDb, const CompParams& p)
     }
 
     const float boostCap = std::min (p.rangeDb, 24.0f);
-    const float cutCap = p.rangeDb >= 47.95f ? 1.0e9f : p.rangeDb;
+    const float cutCap = p.rangeDb >= 47.95f ? 120.0f : p.rangeDb;
     return clampf (g, -boostCap, cutCap);
 }
 
@@ -936,7 +992,8 @@ float Compressor::dcBlock (float x, AnalogState& st) const noexcept
     return out;
 }
 
-float Compressor::saturateStyle (float x, int, ChannelEnvelope& e, CompStyle style, float grDb, bool useAdaa) noexcept
+float Compressor::saturateStyle (float x, float preGainX, int, ChannelEnvelope& e, CompStyle style, float grDb,
+                                 bool useAdaa) noexcept
 {
     if (style == CompStyle::Clean || style == CompStyle::Mastering) return x; // bit-pure digital paths
 
@@ -959,11 +1016,14 @@ float Compressor::saturateStyle (float x, int, ChannelEnvelope& e, CompStyle sty
         y = transformer (y, st, 0.050f, 0.0025f);
         break;
     case CompStyle::Fet: // FET attenuator circuit (solved per sample) -> class-A line amp -> transformer
-        // The attenuator circuit replaces the plain gain multiply: undo it and let the FET circuit apply the gain.
+        // The attenuator circuit replaces the plain gain multiply using pre-gain audio (avoids 0/0 underflow).
         if (grDb > 0.0f)
         {
             const float g = dbToLin (-grDb);
-            y = fetAttenuator (x / g, g);
+            if (g >= 1.0e-4f)
+                y = fetAttenuator (preGainX, g);
+            else
+                y = fetAttenuator (preGainX, 1.0e-4f) * (g / 1.0e-4f);
         }
         y = tubeStage (y, st, 0.15f, 1.3f, 0.9f, 0.10f, useAdaa);
         y = transformer (y, st, 0.060f, 0.0025f);
@@ -1056,7 +1116,6 @@ void Compressor::updateSpectralWeights()
 void Compressor::spectralDetect (SpectralChannel& sp, double detIn, bool extSpectralDuck) noexcept
 {
     // 16-band 64-bit Cytomic TPT SVF detector bank (2-pole LP / 0 dB-peak BP / 2-pole HP).
-    const float oneMinusEnv = 1.0f - specEnvAlpha;
     for (int b = 0; b < kSpectralBands; ++b)
     {
         const auto bi = (std::size_t) b;
@@ -1068,7 +1127,7 @@ void Compressor::spectralDetect (SpectralChannel& sp, double detIn, bool extSpec
         sp.detIc2[bi] = 2.0 * v2 - sp.detIc2[bi];
         const float bandVal = (float) (dc.m0 * detIn + dc.m1 * v1 + dc.m2 * v2);
         const float w = extSpectralDuck ? specDetWeight[bi] : specDetWeight[bi] * kIntTiltW[b];
-        sp.envSq[bi] = specEnvAlpha * sp.envSq[bi] + oneMinusEnv * (w * bandVal * bandVal);
+        smoothClampSq (sp.envSq[bi], specEnvAlpha, w * bandVal * bandVal);
     }
 }
 
@@ -1242,7 +1301,7 @@ void Compressor::updateBallistics (double rate, CompStyle style)
     autoChargeUp = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.065 * safeRate)));
     autoChargeFast = (float) (1.0 - std::exp (-1.0 / std::max (1.0, 0.015 * safeRate)));
     autoChargeIdle = (float) std::exp (-1.0 / std::max (1.0, 0.350 * safeRate));
-    driveDcAlpha = dcBlockAlpha;
+    mastSideHpAlpha = (float) std::exp (-2.0 * std::numbers::pi * 120.0 / safeRate);
     xfLeak = (float) std::exp (-2.0 * std::numbers::pi * 3.0 / safeRate); // flux integrator leak (3 Hz)
     xfInt = (float) (2.0 * std::numbers::pi * 40.0 / safeRate);           // phi = 1 at 0 dBFS, 40 Hz
     tubeRel = (float) std::exp (-1.0 / (0.150 * safeRate));               // grid-leak bias recovery
@@ -1342,7 +1401,8 @@ float Compressor::computeDynamicGrSample (int, ChannelEnvelope& e, float detDb, 
     return 0.86f * e.fastGrDb + 0.14f * e.slowGrDb;
 }
 
-void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL, float scInR, double rate, float& wetL,
+void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL, float scInR, double rate, float makeupLin,
+                                            bool applyPostDrive, float& rawCompL, float& rawCompR, float& wetL,
                                             float& wetR, float& detDbOut, float& grDbOutL, float& grDbOutR,
                                             float& scOutL, float& scOutR, bool extDuckSpectralActive)
 {
@@ -1466,8 +1526,8 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
             xDet = xDet + 0.33f * (xDet - e.optoDetLp);
         }
         const float absX = std::fabs (xDet);
-        e.peakHold = absX >= e.peakHold ? absX : detReleaseAlpha * e.peakHold + (1.0f - detReleaseAlpha) * absX;
-        e.rmsSq = rmsAlpha * e.rmsSq + (1.0f - rmsAlpha) * (2.0f * xDet * xDet);
+        e.peakHold = updatePeakHold (e.peakHold, absX, detReleaseAlpha);
+        smoothClampSq (e.rmsSq, rmsAlpha, 2.0f * xDet * xDet);
         const float rmsLin = std::sqrt (e.rmsSq);
         rmsCh[ch] = rmsLin;
 
@@ -1482,7 +1542,7 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
 
         if (target.rmsMix > 0.0f)
         {
-            e.longRmsSq = longRmsAlpha * e.longRmsSq + (1.0f - longRmsAlpha) * (2.0f * scCh[ch] * scCh[ch]);
+            smoothClampSq (e.longRmsSq, longRmsAlpha, 2.0f * scCh[ch] * scCh[ch]);
             detLin[ch] = (1.0f - target.rmsMix) * detLin[ch] + target.rmsMix * std::sqrt (e.longRmsSq);
         }
     }
@@ -1537,13 +1597,39 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
     grDbOutL = grCh[0];
     grDbOutR = grCh[1];
 
-    wetL = stMode == StereoMode::SideOnly ? delayedL : saturateStyle (compL, 0, env[0], style, grCh[0], useAdaa);
-    wetR = stMode == StereoMode::MidOnly ? delayedR : saturateStyle (compR, 1, env[1], style, grCh[1], useAdaa);
+    const float styleL =
+        stMode == StereoMode::SideOnly ? delayedL : saturateStyle (compL, delayedL, 0, env[0], style, grCh[0], useAdaa);
+    const float styleR =
+        stMode == StereoMode::MidOnly ? delayedR : saturateStyle (compR, delayedR, 1, env[1], style, grCh[1], useAdaa);
+
     if (msEncode)
     {
-        const float m = wetL, s = wetR;
-        wetL = m + s;
-        wetR = m - s;
+        rawCompL = styleL + styleR;
+        rawCompR = styleL - styleR;
+    }
+    else
+    {
+        rawCompL = styleL;
+        rawCompR = styleR;
+    }
+
+    float outChL = stMode == StereoMode::SideOnly ? styleL : styleL * makeupLin;
+    float outChR = stMode == StereoMode::MidOnly ? styleR : styleR * makeupLin;
+    if (applyPostDrive)
+    {
+        if (stMode != StereoMode::SideOnly) outChL = driveStage (outChL, env[0], useAdaa);
+        if (stMode != StereoMode::MidOnly) outChR = driveStage (outChR, env[1], useAdaa);
+    }
+
+    if (msEncode)
+    {
+        wetL = outChL + outChR;
+        wetR = outChL - outChR;
+    }
+    else
+    {
+        wetL = outChL;
+        wetR = outChR;
     }
 }
 
@@ -1551,16 +1637,47 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
                                  const float* extScRight)
 {
     BlockMeters m{};
-    if (numSamples == 0) return m;
+    if (numSamples == 0 || left == nullptr) return m;
+    lastUsedSurround = false;
 
     const float c = paramSmoothCoeff;
     const float oneMinusC = 1.0f - c;
     const float targetActive = target.bypass ? 0.0f : 1.0f;
     const int osOrder = target.oversamplingOrder;
     const double osRate = sr * (double) (1 << osOrder);
+    if (scEqNeedsUpdate (osRate)) updateSidechainFilters (osRate);
+
     const bool tpOn = target.softClip && target.truePeakCeiling;
     const int totalDryDelay = latencySamples() - (tpOn ? kTpLimiterLatency : 0); // the limiter delays dry and wet alike
     midiKeyActive = target.midiSidechain && extScLeft != nullptr;
+    const bool useExtBlock = (target.extSidechain || target.midiSidechain) && extScLeft != nullptr;
+
+    const bool lookActive = activeLookaheadSamplesBase > 0;
+    const bool scLookActive = activeNegLookaheadSamplesBase > 0;
+    const bool dryDelayActive = totalDryDelay > 0;
+    const bool extScOsActive = useExtBlock && osOrder > 0;
+    if (lookActive && !prevLookActive)
+    {
+        std::fill (lookDelayL.begin(), lookDelayL.end(), 0.0f);
+        std::fill (lookDelayR.begin(), lookDelayR.end(), 0.0f);
+    }
+    if (scLookActive && !prevScLookActive)
+    {
+        std::fill (scLookDelayL.begin(), scLookDelayL.end(), 0.0f);
+        std::fill (scLookDelayR.begin(), scLookDelayR.end(), 0.0f);
+    }
+    if (dryDelayActive && !prevDryDelayActive)
+    {
+        std::fill (dryAlignL.begin(), dryAlignL.end(), 0.0f);
+        std::fill (dryAlignR.begin(), dryAlignR.end(), 0.0f);
+    }
+    if (tpOn && !prevTpActive) tpLimiter.reset();
+    if (extScOsActive && !prevExtScOsActive) scOversampler.reset();
+    prevLookActive = lookActive;
+    prevScLookActive = scLookActive;
+    prevDryDelayActive = dryDelayActive;
+    prevTpActive = tpOn;
+    prevExtScOsActive = extScOsActive;
 
     const double lufsAlpha = std::exp (-1.0 / (0.90 * sr));
     const double outLufsAlpha = std::exp (-1.0 / (0.40 * sr)); // 400 ms short-term BS.1770 loudness meter
@@ -1589,8 +1706,8 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
         sDriveDb = c * sDriveDb + oneMinusC * target.driveDb;
         driveK = sDriveDb > 0.001f ? 0.25f * dbToLin (sDriveDb) : 0.0f;
 
-        const float rawInL = std::isfinite (left[i]) ? left[i] : 0.0f;
-        const float rawInR = right != nullptr ? (std::isfinite (right[i]) ? right[i] : 0.0f) : rawInL;
+        const float rawInL = sanitizeSample (left[i]);
+        const float rawInR = right != nullptr ? sanitizeSample (right[i]) : rawInL;
         const float inGainLin = std::fabs (sInputGainDb) < 1.0e-4f ? 1.0f : dbToLin (sInputGainDb);
         const float inL = rawInL * inGainLin;
         const float inR = rawInR * inGainLin;
@@ -1598,9 +1715,8 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
         inPeakR = std::max (inPeakR, std::fabs (inR));
 
         const bool useExt = (target.extSidechain || target.midiSidechain) && extScLeft != nullptr;
-        const float scBaseL = useExt ? (std::isfinite (extScLeft[i]) ? extScLeft[i] : 0.0f) : inL;
-        const float scBaseR =
-            useExt ? (extScRight != nullptr ? (std::isfinite (extScRight[i]) ? extScRight[i] : 0.0f) : scBaseL) : inR;
+        const float scBaseL = useExt ? sanitizeSample (extScLeft[i]) : inL;
+        const float scBaseR = useExt ? (extScRight != nullptr ? sanitizeSample (extScRight[i]) : scBaseL) : inR;
         const bool extDuckSpectral =
             (target.extSidechain && !target.midiSidechain && extScLeft != nullptr && sSpectral > 0.001f);
 
@@ -1649,27 +1765,30 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
             alignedRawR = dryAlignR[(std::size_t) rPos];
             dryAlignWrite = (dryAlignWrite + 1) & dryAlignMask;
         }
-        const float alignedDryL = alignedRawL * inGainLin;
-        const float alignedDryR = alignedRawR * inGainLin;
+        float alignedDryL = alignedRawL * inGainLin;
+        float alignedDryR = alignedRawR * inGainLin;
+        const bool minPh = target.minPhaseOs;
+        const bool delta = target.listen == ListenMode::Delta;
+        const bool dryOsNeeded =
+            minPh && osOrder > 0 && (sMix < 0.9999f || delta || target.bypass || sBypassMix < 0.9999f);
+        if (dryOsNeeded && !prevDryOsActive) dryAlignOs.reset();
+        prevDryOsActive = dryOsNeeded;
+        if (dryOsNeeded)
+        {
+            alignedDryL = dryAlignOs.passThrough (0, osOrder, alignedDryL, true);
+            alignedDryR = dryAlignOs.passThrough (1, osOrder, alignedDryR, true);
+        }
 
         float rawCompL = 0.0f, rawCompR = 0.0f;
         float wetL = 0.0f, wetR = 0.0f;
         float sampleDetDb = -100.0f, sampleGrL = 0.0f, sampleGrR = 0.0f;
         float scOutL = 0.0f, scOutR = 0.0f;
-        const bool delta = target.listen == ListenMode::Delta;
         const float makeupLin = delta ? 1.0f : dbToLin (sMakeupDb + lufsTrimDb);
-
-        const bool minPh = target.minPhaseOs;
         const bool adaa = (osOrder == 0);
-        auto applyStage = [&] (float cL, float cR, float& wL, float& wR)
+        const bool applyPostDrive = !target.drivePre;
+
+        auto applyClip = [&] (float& wL, float& wR)
         {
-            wL = cL * makeupLin;
-            wR = cR * makeupLin;
-            if (!target.drivePre)
-            {
-                wL = driveStage (wL, env[0], adaa);
-                wR = driveStage (wR, env[1], adaa);
-            }
             if (target.softClip && !delta)
             {
                 wL = adaa ? softClipAdaa (wL, env[0], sClipCeilingDb) : softClipSample (wL, sClipCeilingDb);
@@ -1679,9 +1798,10 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
 
         if (osOrder == 0)
         {
-            processSingleSampleAtRate (procInL, procInR, scInL, scInR, sr, rawCompL, rawCompR, sampleDetDb, sampleGrL,
-                                       sampleGrR, scOutL, scOutR, extDuckSpectral);
-            applyStage (rawCompL, rawCompR, wetL, wetR);
+            processSingleSampleAtRate (procInL, procInR, scInL, scInR, sr, makeupLin, applyPostDrive, rawCompL,
+                                       rawCompR, wetL, wetR, sampleDetDb, sampleGrL, sampleGrR, scOutL, scOutR,
+                                       extDuckSpectral);
+            applyClip (wetL, wetR);
         }
         else
         {
@@ -1695,21 +1815,30 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
                 scOversampler.upsample (0, osOrder, scInL, scUpL, minPh);
                 scOversampler.upsample (1, osOrder, scInR, scUpR, minPh);
             }
+            float rawCompSumL = 0.0f, rawCompSumR = 0.0f, scOutSumL = 0.0f, scOutSumR = 0.0f;
             for (int k = 0; k < factor; ++k)
             {
-                float cL = 0.0f, cR = 0.0f, dDb = -100.0f, gL = 0.0f, gR = 0.0f;
+                float rcL = 0.0f, rcR = 0.0f, wL = 0.0f, wR = 0.0f;
+                float dDb = -100.0f, gL = 0.0f, gR = 0.0f, sL = 0.0f, sR = 0.0f;
                 processSingleSampleAtRate (upL[k], upR[k], useExt ? scUpL[k] : upL[k], useExt ? scUpR[k] : upR[k],
-                                           osRate, cL, cR, dDb, gL, gR, scOutL, scOutR, extDuckSpectral);
-                if (k == factor - 1)
-                {
-                    rawCompL = cL;
-                    rawCompR = cR;
-                }
-                applyStage (cL, cR, outL[k], outR[k]);
+                                           osRate, makeupLin, applyPostDrive, rcL, rcR, wL, wR, dDb, gL, gR, sL, sR,
+                                           extDuckSpectral);
+                rawCompSumL += rcL;
+                rawCompSumR += rcR;
+                scOutSumL += sL;
+                scOutSumR += sR;
+                applyClip (wL, wR);
+                outL[k] = wL;
+                outR[k] = wR;
                 sampleDetDb = std::max (sampleDetDb, dDb);
                 if (std::fabs (gL) > std::fabs (sampleGrL)) sampleGrL = gL;
                 if (std::fabs (gR) > std::fabs (sampleGrR)) sampleGrR = gR;
             }
+            const float invF = 1.0f / (float) factor;
+            rawCompL = rawCompSumL * invF;
+            rawCompR = rawCompSumR * invF;
+            scOutL = scOutSumL * invF;
+            scOutR = scOutSumR * invF;
             wetL = oversampler.downsample (0, osOrder, outL, minPh);
             wetR = oversampler.downsample (1, osOrder, outR, minPh);
         }
@@ -1834,6 +1963,7 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
 
     const int nCh = std::min (numChannels, (int) surround.size());
     if (nCh <= 0) return m;
+    lastUsedSurround = true;
     const int lfe = (lfeChannel >= 0 && lfeChannel < nCh) ? lfeChannel : -1;
 
     const int osOrder = target.oversamplingOrder;
@@ -1861,6 +1991,29 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
     const int totalDryDelay = latencySamples() - (tpOn ? kTpLimiterLatency : 0);
     const int holdSamples = (int) (target.holdMs * 0.001 * osRate);
     const bool separateSc = useExt || activeLookaheadSamplesBase > 0 || activeNegLookaheadSamplesBase > 0 || fbActive;
+
+    const bool surLookActive = activeLookaheadSamplesBase > 0;
+    const bool surScLookActive = activeNegLookaheadSamplesBase > 0;
+    const bool surDryDelayActive = totalDryDelay > 0;
+    const bool surExtScOsActive = separateSc && factor > 1;
+    if (surLookActive && !prevSurLookActive)
+        for (auto& sc : surround)
+            std::fill (sc.lookDelay.begin(), sc.lookDelay.end(), 0.0f);
+    if (surScLookActive && !prevSurScLookActive)
+        for (auto& sc : surround)
+            std::fill (sc.scLookDelay.begin(), sc.scLookDelay.end(), 0.0f);
+    if (surDryDelayActive && !prevSurDryDelayActive)
+        for (auto& sc : surround)
+            std::fill (sc.dryAlign.begin(), sc.dryAlign.end(), 0.0f);
+    if (tpOn && !prevTpActive) tpLimiter.reset();
+    if (surExtScOsActive && !prevSurExtScOsActive)
+        for (auto& o : surScOs)
+            o.reset();
+    prevSurLookActive = surLookActive;
+    prevSurScLookActive = surScLookActive;
+    prevSurDryDelayActive = surDryDelayActive;
+    prevTpActive = tpOn;
+    prevSurExtScOsActive = surExtScOsActive;
 
     // BS.1770-4 channel weights: LFE excluded, surrounds (ch >= 4) +1.5 dB.
     auto lufsWeight = [lfe] (int ch) { return ch == lfe ? 0.0 : (ch >= 4 ? 1.41253754 : 1.0); };
@@ -1912,7 +2065,7 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
         for (int ch = 0; ch < nCh; ++ch)
         {
             auto& sc = surround[(std::size_t) ch];
-            rawIn[ch] = std::isfinite (channels[ch][i]) ? channels[ch][i] : 0.0f;
+            rawIn[ch] = sanitizeSample (channels[ch][i]);
             const float inVal = rawIn[ch] * inGainLin;
             inPeakAll = std::max (inPeakAll, std::fabs (inVal));
             if (ch == 0) inPeakL = std::max (inPeakL, std::fabs (inVal));
@@ -1922,7 +2075,7 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
             if (useExt)
             {
                 const float v = extScChannels[std::min (ch, numExtScChannels - 1)][i];
-                scBase = std::isfinite (v) ? v : 0.0f;
+                scBase = sanitizeSample (v);
             }
 
             float proc = inVal;
@@ -2007,7 +2160,7 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
                     scVal = (float) sd;
                 }
                 scVal *= scGainLin;
-                scOut[ch] = scVal;
+                scOut[ch] += scVal;
 
                 float xDet = scVal;
                 if (target.style == CompStyle::Opto)
@@ -2016,8 +2169,8 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
                     xDet = xDet + 0.33f * (xDet - e.optoDetLp);
                 }
                 const float absX = std::fabs (xDet);
-                e.peakHold = absX >= e.peakHold ? absX : detReleaseAlpha * e.peakHold + (1.0f - detReleaseAlpha) * absX;
-                e.rmsSq = rmsAlpha * e.rmsSq + (1.0f - rmsAlpha) * (2.0f * xDet * xDet);
+                e.peakHold = updatePeakHold (e.peakHold, absX, detReleaseAlpha);
+                smoothClampSq (e.rmsSq, rmsAlpha, 2.0f * xDet * xDet);
                 rmsCh[ch] = std::sqrt (e.rmsSq);
 
                 if (target.style == CompStyle::Opto)
@@ -2031,7 +2184,7 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
 
                 if (target.rmsMix > 0.0f)
                 {
-                    e.longRmsSq = longRmsAlpha * e.longRmsSq + (1.0f - longRmsAlpha) * (2.0f * scVal * scVal);
+                    smoothClampSq (e.longRmsSq, longRmsAlpha, 2.0f * scVal * scVal);
                     detLin[ch] = (1.0f - target.rmsMix) * detLin[ch] + target.rmsMix * std::sqrt (e.longRmsSq);
                 }
                 if (ch != lfe) // sub-bass hits on the LFE must not duck dialogue and surrounds
@@ -2053,18 +2206,32 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
                 if (target.drivePre) x = driveStage (x, sc.env, adaa);
                 const float comp = x * dbToLin (-gr);
                 sc.env.fbPrevOut = clampf (comp, -4.0f, 4.0f);
-                if (k == factor - 1) rawComp[ch] = comp;
                 if (std::fabs (gr) > std::fabs (grVis[ch])) grVis[ch] = gr;
 
-                float wet = saturateStyle (comp, ch, sc.env, target.style, gr, adaa) * makeupLin;
+                const float styled = saturateStyle (comp, x, ch, sc.env, target.style, gr, adaa);
+                rawComp[ch] += styled;
+                float wet = styled * makeupLin;
                 if (!target.drivePre) wet = driveStage (wet, sc.env, adaa);
                 if (target.softClip && !delta)
                     wet = adaa ? softClipAdaa (wet, sc.env, sClipCeilingDb) : softClipSample (wet, sClipCeilingDb);
                 outOs[ch][k] = wet;
             }
         }
+        const float invSurFactor = 1.0f / (float) factor;
+        for (int ch = 0; ch < nCh; ++ch)
+        {
+            scOut[ch] *= invSurFactor;
+            rawComp[ch] *= invSurFactor;
+        }
 
         // 4. Downsample, loudness match, mix / bypass / listen
+        const bool surDryOsNeeded =
+            minPh && osOrder > 0 && (sMix < 0.9999f || delta || target.bypass || sBypassMix < 0.9999f);
+        if (surDryOsNeeded && !prevSurDryOsActive)
+            for (auto& o : surDryOs)
+                o.reset();
+        prevSurDryOsActive = surDryOsNeeded;
+
         float frame[kMaxSurroundCh]{};
         double pIn = 0.0, pCp = 0.0;
         float compPeak = 0.0f;
@@ -2081,7 +2248,9 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
                 sc.dryAlign[(std::size_t) surDryAlignWrite] = rawIn[ch];
                 alignedRaw = sc.dryAlign[(std::size_t) ((surDryAlignWrite - totalDryDelay) & dryAlignMask)];
             }
-            const float alignedDry = alignedRaw * inGainLin;
+            float alignedDry = alignedRaw * inGainLin;
+            if (surDryOsNeeded)
+                alignedDry = surDryOs[(std::size_t) (ch >> 1)].passThrough (ch & 1, osOrder, alignedDry, true);
 
             if (target.autoLufsMatch && !useExt && target.listen == ListenMode::Output)
             {

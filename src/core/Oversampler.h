@@ -253,6 +253,15 @@ public:
         return cur[0];
     }
 
+    /** Run 1 base-rate sample through the upsample -> downsample chain (e.g. phase-align dry path). */
+    float passThrough (int ch, int order, float in, bool minPhase = false)
+    {
+        if (order <= 0) return in;
+        float up[kMaxFactor];
+        upsample (ch, order, in, up, minPhase);
+        return downsample (ch, order, up, minPhase);
+    }
+
 private:
     using FirstStage = HalfbandStage2x<32>;
     FirstStage first[2];

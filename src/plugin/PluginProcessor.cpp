@@ -374,15 +374,37 @@ justCompProcessor::justCompProcessor()
     analyzer.prepare (48000.0);
     undoManager.clearUndoHistory();
     startThread (juce::Thread::Priority::normal);
+    dispatchTimer = std::make_unique<DispatchTimer> (callbackGuard, [this] { handleDispatchTick(); });
 }
 
 justCompProcessor::~justCompProcessor()
 {
-    alive->store (false, std::memory_order_release);
+    std::unique_ptr<DispatchTimer> detachedTimer;
+    {
+        const std::lock_guard<std::mutex> lock (callbackGuard->mutex);
+        callbackGuard->alive = false;
+        detachedTimer = std::move (dispatchTimer);
+    }
+    if (detachedTimer != nullptr)
+    {
+        if (auto* mm = juce::MessageManager::getInstanceWithoutCreating(); mm != nullptr && mm->isThisTheMessageThread())
+            detachedTimer.reset();
+        else
+        {
+            justcomp::pinPluginBinary();
+            auto* raw = detachedTimer.release();
+            if (!juce::MessageManager::callAsync ([raw] { delete raw; })) delete raw;
+        }
+    }
     for (const char* id :
          { "intensity", "ai_goal", "auto_ride", "lookahead", "oversampling", "os_phase", "soft_clip", "tp_ceiling" })
         apvts.removeParameterListener (id, this);
-    stopThread (2000);
+    invalidateLearn();
+    refMatchCancel.store (true, std::memory_order_release);
+    signalThreadShouldExit();
+    notify();
+    stopThread (5000);
+    if (refMatchThread.joinable()) refMatchThread.join();
 }
 
 bool justCompProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -410,9 +432,10 @@ bool justCompProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 
 void justCompProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    currentSampleRate.store (sampleRate, std::memory_order_relaxed);
+    const double safeSr = std::isfinite (sampleRate) ? std::clamp (sampleRate, 8000.0, 768000.0) : 48000.0;
+    currentSampleRate.store (safeSr, std::memory_order_relaxed);
     analyzerNeedsPrepare.store (true, std::memory_order_release);
-    compressor.prepare (sampleRate, std::max (2, getMainBusNumInputChannels()));
+    compressor.prepare (safeSr, std::max (2, getMainBusNumInputChannels()));
     compressor.setParams (readBaseParams(), true);
     lfeChannel = getBus (false, 0)->getCurrentLayout().getChannelIndexForType (juce::AudioChannelSet::LFE);
     syncFreePpq = 0.0;
@@ -537,46 +560,7 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int syncIdx = std::clamp ((int) std::round (pSyncRate->load (std::memory_order_relaxed)), 0, 7);
     const bool useMidiSc = base.midiSidechain || syncIdx > 0; // tempo sync drives the same trigger input as MIDI
     const bool useExtSc = !useMidiSc && base.extSidechain && extScL != nullptr;
-    const double srNow = currentSampleRate.load (std::memory_order_relaxed);
-
-    // Sample-accurate MIDI note trigger waveform (always track held notes so turning MIDI on/off never hangs).
-    if ((int) midiTrigBuf.size() < n) midiTrigBuf.resize ((std::size_t) n, 0.0f);
-    {
-        const int minHold = std::max (1, (int) (0.010 * srNow));
-        int pos = 0;
-        for (const auto meta : midiMessages)
-        {
-            const int evSample = std::clamp (meta.samplePosition, 0, n - 1);
-            for (; pos < evSample; ++pos)
-            {
-                const bool active = midiHeldNotes > 0 || midiTrigHoldSamples > 0;
-                midiTrigBuf[(std::size_t) pos] = active ? midiTrigVel : 0.0f;
-                if (midiTrigHoldSamples > 0) --midiTrigHoldSamples;
-            }
-            const auto msg = meta.getMessage();
-            if (msg.isNoteOn())
-            {
-                ++midiHeldNotes;
-                midiTrigVel = 0.25f + 0.75f * msg.getFloatVelocity();
-                midiTrigHoldSamples = minHold;
-            }
-            else if (msg.isNoteOff())
-            {
-                midiHeldNotes = std::max (0, midiHeldNotes - 1);
-            }
-            else if (msg.isAllNotesOff() || msg.isAllSoundOff())
-            {
-                midiHeldNotes = 0;
-                midiTrigHoldSamples = 0;
-            }
-        }
-        for (; pos < n; ++pos)
-        {
-            const bool active = midiHeldNotes > 0 || midiTrigHoldSamples > 0;
-            midiTrigBuf[(std::size_t) pos] = active ? midiTrigVel : 0.0f;
-            if (midiTrigHoldSamples > 0) --midiTrigHoldSamples;
-        }
-    }
+    const double srNow = std::clamp (currentSampleRate.load (std::memory_order_relaxed), 8000.0, 768000.0);
 
     // Host tempo (for the tempo-synced trigger and Release Sync); 120 BPM when the host gives none.
     double bpm = 120.0, ppq = syncFreePpq;
@@ -589,59 +573,7 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
     hostBpm.store (bpm, std::memory_order_relaxed);
 
-    // Host tempo-synced trigger: a 30 ms pulse on every division, following the host's beat position while it plays
-    // and free-running at the host tempo while stopped (so the pump can be dialled in without pressing play).
-    if (syncIdx > 0)
-    {
-        static constexpr double kDivBeats[8]{ 0.0, 4.0, 2.0, 1.0, 0.5, 0.25, 2.0 / 3.0, 1.0 / 3.0 };
-        const double beatsPerSample = bpm / (60.0 * srNow);
-        const double div = kDivBeats[syncIdx];
-        const double phaseOff = pSyncPhase->load (std::memory_order_relaxed) * 0.01;
-        const double pulse = std::min (0.5, 0.030 * bpm / (60.0 * div));
-        const bool withNotes = base.midiSidechain;
-        for (int i = 0; i < n; ++i)
-        {
-            double ph = (ppq + i * beatsPerSample) / div - phaseOff;
-            ph -= std::floor (ph);
-            const float trig = ph < pulse ? 1.0f : 0.0f;
-            midiTrigBuf[(std::size_t) i] = withNotes ? std::max (midiTrigBuf[(std::size_t) i], trig) : trig;
-        }
-        syncFreePpq = ppq + n * beatsPerSample;
-    }
-
-    // 1. Push detector source into lock-free AI FIFO and mono SC ring buffer.
-    {
-        const float* srcL = useMidiSc ? midiTrigBuf.data() : (useExtSc ? extScL : left);
-        const float* srcR =
-            useMidiSc ? midiTrigBuf.data()
-                      : (useExtSc ? (extScR != nullptr ? extScR : extScL) : (right != nullptr ? right : left));
-        const float srcGain = (useMidiSc || useExtSc) ? 1.0f : std::pow (10.0f, base.inputGainDb * 0.05f);
-        int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-        audioFifo.prepareToWrite (n, s1, n1, s2, n2);
-        // Reserve stream positions before copying so Start can exclude a block already being written.
-        fifoWritePosition.fetch_add ((std::uint64_t) (n1 + n2), std::memory_order_release);
-        for (int i = 0; i < n1; ++i)
-        {
-            fifoL[(std::size_t) (s1 + i)] = srcL[i] * srcGain;
-            fifoR[(std::size_t) (s1 + i)] = srcR[i] * srcGain;
-        }
-        for (int i = 0; i < n2; ++i)
-        {
-            fifoL[(std::size_t) (s2 + i)] = srcL[n1 + i] * srcGain;
-            fifoR[(std::size_t) (s2 + i)] = srcR[n1 + i] * srcGain;
-        }
-        audioFifo.finishedWrite (n1 + n2);
-
-        int w = scRingWrite.load (std::memory_order_relaxed);
-        for (int i = 0; i < n; ++i)
-        {
-            scRing[(std::size_t) w].store (0.5f * (srcL[i] + srcR[i]) * srcGain, std::memory_order_relaxed);
-            w = (w + 1) % kScHistory;
-        }
-        scRingWrite.store (w, std::memory_order_release);
-    }
-
-    // 2. Apply base compressor parameters + Live Auto-Ride offsets (Option C).
+    // Apply base compressor parameters + Live Auto-Ride offsets (Option C) once for the block.
     justcomp::CompParams effective = base;
     if (useMidiSc)
     {
@@ -665,35 +597,240 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const bool snap = snapDspRequested.exchange (false, std::memory_order_acq_rel);
     compressor.setParams (effective, snap);
 
+    const int maxChunk = std::max (1, (int) midiTrigBuf.size());
+    const int minHold = std::max (1, (int) (0.010 * srNow));
+    const double beatsPerSample = bpm / (60.0 * srNow);
+    const float mainGain = std::pow (10.0f, base.inputGainDb * 0.05f);
+    const float scGain = useExtSc ? 1.0f : mainGain;
+
     justcomp::BlockMeters m{};
-    if (mainCh <= 2)
+    bool firstChunk = true;
+    auto midiIt = midiMessages.cbegin();
+    const auto midiEnd = midiMessages.cend();
+
+    for (int offset = 0; offset < n;)
     {
-        const float* scL = useMidiSc ? midiTrigBuf.data() : extScL;
-        const float* scR = useMidiSc ? midiTrigBuf.data() : extScR;
-        m = compressor.process (left, right, (std::size_t) n, scL, scR);
-    }
-    else
-    {
-        float* chPtrs[justcomp::Compressor::kMaxSurroundCh]{};
-        const int activeCh = std::min (mainCh, justcomp::Compressor::kMaxSurroundCh);
-        for (int c = 0; c < activeCh; ++c)
-            chPtrs[c] = mainBuf.getWritePointer (c);
-        const float* scPtrs[justcomp::Compressor::kMaxSurroundCh]{};
-        int scCnt = 0;
-        if (useMidiSc)
+        const int chunk = std::min (n - offset, maxChunk);
+        const int chunkEnd = offset + chunk;
+
+        // Sample-accurate MIDI note trigger waveform (RT-safe: inspect raw MIDI bytes directly, no heap allocs).
+        int pos = 0;
+        while (midiIt != midiEnd)
         {
-            scPtrs[0] = midiTrigBuf.data();
-            scCnt = 1;
+            const auto meta = *midiIt;
+            const int evSample = std::clamp (meta.samplePosition, 0, n - 1);
+            if (evSample >= chunkEnd) break;
+            const int localEv = std::max (pos, evSample - offset);
+            for (; pos < localEv; ++pos)
+            {
+                const bool active = midiHeldNotes > 0 || midiTrigHoldSamples > 0;
+                midiTrigBuf[(std::size_t) pos] = active ? midiTrigVel : 0.0f;
+                if (midiTrigHoldSamples > 0) --midiTrigHoldSamples;
+            }
+            const auto* d = meta.data;
+            const int sz = meta.numBytes;
+            if (sz >= 2)
+            {
+                const int status = d[0] & 0xF0;
+                if (status == 0x90)
+                {
+                    const int vel = sz >= 3 ? (d[2] & 0x7F) : 0;
+                    if (vel > 0)
+                    {
+                        ++midiHeldNotes;
+                        midiTrigVel = 0.25f + 0.75f * ((float) vel / 127.0f);
+                        midiTrigHoldSamples = minHold;
+                    }
+                    else
+                    {
+                        midiHeldNotes = std::max (0, midiHeldNotes - 1);
+                    }
+                }
+                else if (status == 0x80)
+                {
+                    midiHeldNotes = std::max (0, midiHeldNotes - 1);
+                }
+                else if (status == 0xB0 && sz >= 3 && (d[1] == 120 || d[1] == 123))
+                {
+                    midiHeldNotes = 0;
+                    midiTrigHoldSamples = 0;
+                }
+            }
+            ++midiIt;
         }
-        else if (hasScBus)
+        for (; pos < chunk; ++pos)
         {
-            scCnt = std::min (scBuf.getNumChannels(), justcomp::Compressor::kMaxSurroundCh);
-            for (int c = 0; c < scCnt; ++c)
-                scPtrs[c] = scBuf.getReadPointer (c);
+            const bool active = midiHeldNotes > 0 || midiTrigHoldSamples > 0;
+            midiTrigBuf[(std::size_t) pos] = active ? midiTrigVel : 0.0f;
+            if (midiTrigHoldSamples > 0) --midiTrigHoldSamples;
         }
-        m = compressor.processMulti (chPtrs, activeCh, (std::size_t) n, scCnt > 0 ? scPtrs : nullptr, scCnt,
-                                     lfeChannel);
+
+        if (syncIdx > 0)
+        {
+            static constexpr double kDivBeats[8]{ 0.0, 4.0, 2.0, 1.0, 0.5, 0.25, 2.0 / 3.0, 1.0 / 3.0 };
+            const double div = kDivBeats[syncIdx];
+            const double phaseOff = pSyncPhase->load (std::memory_order_relaxed) * 0.01;
+            const double pulse = std::min (0.5, 0.030 * bpm / (60.0 * div));
+            const bool withNotes = base.midiSidechain;
+            const double chunkPpq = ppq + (double) offset * beatsPerSample;
+            for (int i = 0; i < chunk; ++i)
+            {
+                double ph = (chunkPpq + i * beatsPerSample) / div - phaseOff;
+                ph -= std::floor (ph);
+                const float trig = ph < pulse ? 1.0f : 0.0f;
+                midiTrigBuf[(std::size_t) i] = withNotes ? std::max (midiTrigBuf[(std::size_t) i], trig) : trig;
+            }
+        }
+
+        // 1. Push audio into lock-free AI FIFO (main track audio unless external sidechain) and mono SC ring buffer.
+        {
+            const float* fifoSrcL = useExtSc ? (extScL + offset) : (left + offset);
+            const float* fifoSrcR =
+                useExtSc ? ((extScR != nullptr ? extScR : extScL) + offset)
+                         : ((right != nullptr ? right : left) + offset);
+            int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+            audioFifo.prepareToWrite (chunk, s1, n1, s2, n2);
+            // Reserve stream positions before copying so Start can exclude a block already being written.
+            fifoWritePosition.fetch_add ((std::uint64_t) (n1 + n2), std::memory_order_release);
+
+            if (!useExtSc && mainCh > 2)
+            {
+                const int activeCh = std::min (mainCh, justcomp::Compressor::kMaxSurroundCh);
+                const bool hasCenter = (activeCh == 3 || activeCh >= 5);
+                const float* mainPtrs[justcomp::Compressor::kMaxSurroundCh]{};
+                float wL[justcomp::Compressor::kMaxSurroundCh]{};
+                float wR[justcomp::Compressor::kMaxSurroundCh]{};
+                float sumWL = 0.0f, sumWR = 0.0f;
+                for (int c = 0; c < activeCh; ++c)
+                {
+                    mainPtrs[c] = mainBuf.getReadPointer (c) + offset;
+                    if (c == lfeChannel) continue;
+                    if (hasCenter && c == 2)
+                    {
+                        wL[c] = 0.70710678f;
+                        wR[c] = 0.70710678f;
+                    }
+                    else if ((c & 1) == 0)
+                    {
+                        wL[c] = 1.0f;
+                    }
+                    else
+                    {
+                        wR[c] = 1.0f;
+                    }
+                    sumWL += wL[c];
+                    sumWR += wR[c];
+                }
+                const float normL = sumWL > 0.0f ? (mainGain / sumWL) : 0.0f;
+                const float normR = sumWR > 0.0f ? (mainGain / sumWR) : 0.0f;
+                auto copySurround = [&] (int dstOff, int srcOff, int count)
+                {
+                    for (int i = 0; i < count; ++i)
+                    {
+                        float accL = 0.0f, accR = 0.0f;
+                        const int si = srcOff + i;
+                        for (int c = 0; c < activeCh; ++c)
+                        {
+                            const float v = mainPtrs[c][si];
+                            accL += v * wL[c];
+                            accR += v * wR[c];
+                        }
+                        fifoL[(std::size_t) (dstOff + i)] = accL * normL;
+                        fifoR[(std::size_t) (dstOff + i)] = sumWR > 0.0f ? (accR * normR) : (accL * normL);
+                    }
+                };
+                copySurround (s1, 0, n1);
+                copySurround (s2, n1, n2);
+            }
+            else
+            {
+                for (int i = 0; i < n1; ++i)
+                {
+                    fifoL[(std::size_t) (s1 + i)] = fifoSrcL[i] * scGain;
+                    fifoR[(std::size_t) (s1 + i)] = fifoSrcR[i] * scGain;
+                }
+                for (int i = 0; i < n2; ++i)
+                {
+                    fifoL[(std::size_t) (s2 + i)] = fifoSrcL[n1 + i] * scGain;
+                    fifoR[(std::size_t) (s2 + i)] = fifoSrcR[n1 + i] * scGain;
+                }
+            }
+            audioFifo.finishedWrite (n1 + n2);
+
+            const float* scRingL = useMidiSc ? midiTrigBuf.data() : fifoSrcL;
+            const float* scRingR = useMidiSc ? midiTrigBuf.data() : fifoSrcR;
+            const float scRingGain = (useMidiSc || useExtSc) ? 1.0f : mainGain;
+            int w = scRingWrite.load (std::memory_order_relaxed);
+            for (int i = 0; i < chunk; ++i)
+            {
+                scRing[(std::size_t) w].store (0.5f * (scRingL[i] + scRingR[i]) * scRingGain,
+                                               std::memory_order_relaxed);
+                w = (w + 1) % kScHistory;
+            }
+            scRingWrite.store (w, std::memory_order_release);
+        }
+
+        // 2. Process chunk through DSP.
+        justcomp::BlockMeters cm{};
+        if (mainCh <= 2)
+        {
+            const float* scL = useMidiSc ? midiTrigBuf.data() : (extScL != nullptr ? extScL + offset : nullptr);
+            const float* scR = useMidiSc ? midiTrigBuf.data() : (extScR != nullptr ? extScR + offset : nullptr);
+            cm = compressor.process (left + offset, right != nullptr ? (right + offset) : nullptr, (std::size_t) chunk,
+                                     scL, scR);
+        }
+        else
+        {
+            float* chPtrs[justcomp::Compressor::kMaxSurroundCh]{};
+            const int activeCh = std::min (mainCh, justcomp::Compressor::kMaxSurroundCh);
+            for (int c = 0; c < activeCh; ++c)
+                chPtrs[c] = mainBuf.getWritePointer (c) + offset;
+            const float* scPtrs[justcomp::Compressor::kMaxSurroundCh]{};
+            int scCnt = 0;
+            if (useMidiSc)
+            {
+                scPtrs[0] = midiTrigBuf.data();
+                scCnt = 1;
+            }
+            else if (hasScBus)
+            {
+                scCnt = std::min (scBuf.getNumChannels(), justcomp::Compressor::kMaxSurroundCh);
+                for (int c = 0; c < scCnt; ++c)
+                    scPtrs[c] = scBuf.getReadPointer (c) + offset;
+            }
+            cm = compressor.processMulti (chPtrs, activeCh, (std::size_t) chunk, scCnt > 0 ? scPtrs : nullptr, scCnt,
+                                          lfeChannel);
+        }
+
+        if (firstChunk)
+        {
+            m = cm;
+            firstChunk = false;
+        }
+        else
+        {
+            m.inputPeakDb = std::max (m.inputPeakDb, cm.inputPeakDb);
+            m.outputPeakDb = std::max (m.outputPeakDb, cm.outputPeakDb);
+            m.inputPeakDbL = std::max (m.inputPeakDbL, cm.inputPeakDbL);
+            m.inputPeakDbR = std::max (m.inputPeakDbR, cm.inputPeakDbR);
+            m.outputPeakDbL = std::max (m.outputPeakDbL, cm.outputPeakDbL);
+            m.outputPeakDbR = std::max (m.outputPeakDbR, cm.outputPeakDbR);
+            m.outputTruePeakDb = std::max (m.outputTruePeakDb, cm.outputTruePeakDb);
+            if (std::fabs (cm.gainReductionDb) >= std::fabs (m.gainReductionDb))
+                m.gainReductionDb = cm.gainReductionDb;
+            if (std::fabs (cm.gainReductionDbL) >= std::fabs (m.gainReductionDbL))
+                m.gainReductionDbL = cm.gainReductionDbL;
+            if (std::fabs (cm.gainReductionDbR) >= std::fabs (m.gainReductionDbR))
+                m.gainReductionDbR = cm.gainReductionDbR;
+            m.outputLufs = cm.outputLufs;
+            m.detectorDb = cm.detectorDb;
+            m.autoLufsTrimDb = cm.autoLufsTrimDb;
+        }
+
+        offset = chunkEnd;
     }
+    if (syncIdx > 0) syncFreePpq = ppq + (double) n * beatsPerSample;
+
     {
         const auto cuts = compressor.spectralCutsDb();
         for (std::size_t b = 0; b < cuts.size(); ++b)
@@ -737,7 +874,11 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         scopeSampleAccum -= samplesPerCol;
         const int idx = scopeWriteIdx.load (std::memory_order_relaxed);
-        scopeRing[(std::size_t) idx] = { scopeChunkInDb, scopeChunkOutDb, scopeChunkGrDb, scopeChunkGrDbR };
+        auto& slot = scopeRing[(std::size_t) idx];
+        slot.inputDb.store (scopeChunkInDb, std::memory_order_relaxed);
+        slot.outputDb.store (scopeChunkOutDb, std::memory_order_relaxed);
+        slot.grDb.store (scopeChunkGrDb, std::memory_order_relaxed);
+        slot.grDbR.store (scopeChunkGrDbR, std::memory_order_relaxed);
         scopeWriteIdx.store ((idx + 1) % kScopePoints, std::memory_order_release);
         scopeChunkInDb = m.inputPeakDb;
         scopeChunkOutDb = m.outputPeakDb;
@@ -750,6 +891,7 @@ void justCompProcessor::startLearn()
 {
     {
         const juce::ScopedLock lock (learnLock);
+        learnThreadCancel.store (false, std::memory_order_release);
         learnStartPosition.store (fifoWritePosition.load (std::memory_order_acquire), std::memory_order_relaxed);
         learnProgressState.store (0.0f, std::memory_order_relaxed);
         waitingAudioState.store (true, std::memory_order_relaxed);
@@ -770,6 +912,7 @@ void justCompProcessor::cancelLearn()
 
 void justCompProcessor::invalidateLearn()
 {
+    learnThreadCancel.store (true, std::memory_order_release);
     const juce::ScopedLock lock (learnLock);
     learningState.store (false, std::memory_order_release);
     learnApplying.store (false, std::memory_order_release);
@@ -814,7 +957,6 @@ void justCompProcessor::toggleAbSlot()
     const auto tree = juce::ValueTree::fromXml (*abSlots[(std::size_t) next]);
     if (!tree.isValid()) return;
 
-    undoManager.beginNewTransaction ("Switch A/B");
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     invalidateLearn();
     {
@@ -945,6 +1087,7 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p,
         setParam ("sc_bell2_q", 1.2f);
         setParam ("listen", 0.0f);
         setParam ("clip_ceiling", -0.1f);
+        setParam ("tp_ceiling", 0.0f);
         setParam ("midi_sc", 0.0f);
         setParam ("sync_rate", 0.0f);
         setParam ("release_sync", 0.0f);
@@ -963,12 +1106,21 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p,
 
 void justCompProcessor::parameterChanged (const juce::String& parameterID, float)
 {
+    const bool onMessageThread = juce::MessageManager::existsAndIsCurrentThread();
     if (parameterID == "lookahead" || parameterID == "oversampling" || parameterID == "os_phase" ||
         parameterID == "soft_clip" || parameterID == "tp_ceiling")
     {
-        const int totalLat =
-            justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load (std::memory_order_relaxed));
-        if (reportedLatency.exchange (totalLat, std::memory_order_relaxed) != totalLat) setLatencySamples (totalLat);
+        if (onMessageThread)
+        {
+            const int totalLat =
+                justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load (std::memory_order_relaxed));
+            if (reportedLatency.exchange (totalLat, std::memory_order_relaxed) != totalLat)
+                setLatencySamples (totalLat);
+        }
+        else
+        {
+            latencyDirty.store (true, std::memory_order_release);
+        }
         return;
     }
 
@@ -992,29 +1144,57 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
         !hasLearned.load (std::memory_order_acquire))
         return;
 
-    auto guard = alive;
+    if (!onMessageThread)
+    {
+        aiIntensityDirty.store (true, std::memory_order_release);
+        return;
+    }
+
+    auto guard = callbackGuard;
     juce::MessageManager::callAsync (
         [this, guard, generation]
         {
-            if (!guard->load (std::memory_order_acquire)) return;
-            justcomp::AiPrediction copy;
-            {
-                const juce::ScopedLock lock (learnLock);
-                if (generation != learnGeneration.load (std::memory_order_relaxed) ||
-                    suppressIntensityCallback.load (std::memory_order_acquire) > 0 ||
-                    !hasLearned.load (std::memory_order_acquire))
-                    return;
-                const juce::ScopedLock sl (stateLock);
-                copy = learnedPrediction;
-            }
-            const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
-            const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
-            const auto goal =
-                (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
-            const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup, goal);
-            applyCompParamsToHost (updated, generation);
-            sendChangeMessage();
+            const std::lock_guard<std::mutex> gLock (guard->mutex);
+            if (!guard->alive) return;
+            applyIntensityUpdate (generation);
         });
+}
+
+void justCompProcessor::applyIntensityUpdate (std::uint64_t generation)
+{
+    justcomp::AiPrediction copy;
+    {
+        const juce::ScopedLock lock (learnLock);
+        if (generation != learnGeneration.load (std::memory_order_relaxed) ||
+            suppressIntensityCallback.load (std::memory_order_acquire) > 0 ||
+            !hasLearned.load (std::memory_order_acquire))
+            return;
+        const juce::ScopedLock sl (stateLock);
+        copy = learnedPrediction;
+    }
+    const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+    const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+    const auto goal =
+        (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
+    const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup, goal);
+    applyCompParamsToHost (updated, generation);
+    sendChangeMessage();
+}
+
+void justCompProcessor::handleDispatchTick()
+{
+    if (latencyDirty.exchange (false, std::memory_order_acq_rel))
+    {
+        const int totalLat =
+            justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load (std::memory_order_relaxed));
+        if (reportedLatency.exchange (totalLat, std::memory_order_relaxed) != totalLat) setLatencySamples (totalLat);
+    }
+    if (aiIntensityDirty.exchange (false, std::memory_order_acq_rel))
+    {
+        if (suppressIntensityCallback.load (std::memory_order_acquire) == 0 &&
+            hasLearned.load (std::memory_order_acquire))
+            applyIntensityUpdate (learnGeneration.load (std::memory_order_acquire));
+    }
 }
 
 void justCompProcessor::run()
@@ -1177,15 +1357,18 @@ void justCompProcessor::run()
                                                                           justcomp::kNumProfiles);
             const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
             const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
-            const bool extSc = pExtSc->load (std::memory_order_relaxed) > 0.5f;
+            const int syncIdx = std::clamp ((int) std::round (pSyncRate->load (std::memory_order_relaxed)), 0, 7);
+            const bool midiActive = pMidiSc->load (std::memory_order_relaxed) > 0.5f || syncIdx > 0;
+            const bool extSc = pExtSc->load (std::memory_order_relaxed) > 0.5f &&
+                               scBusAvailable.load (std::memory_order_relaxed) && !midiActive;
             const auto goal =
                 (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
 
             auto pred = justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc, goal);
             justcomp::AiEngine::refineOnAudio (pred, intensity, autoMakeup, learnAudioPendingL.data(),
-                                               learnAudioPendingR.data(), learnAudioPendingL.size(), captureRate);
-            if (generation != learnGeneration.load (std::memory_order_acquire)) continue;
-            pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup, goal);
+                                               learnAudioPendingR.data(), learnAudioPendingL.size(), captureRate,
+                                               &learnThreadCancel);
+            if (threadShouldExit() || generation != learnGeneration.load (std::memory_order_acquire)) continue;
 
             const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
             const auto source = pred.smartDucking ? juce::String ("Smart Duck")
@@ -1193,12 +1376,13 @@ void justCompProcessor::run()
             const auto summary = source + sep + justcomp::styleName (pred.params.style) + sep +
                                  juce::String (feat.lufsIntegrated, 1) + " LUFS";
             const auto explanation = juce::String (justcomp::AiEngine::explain (pred));
-            auto guard = alive;
+            auto guard = callbackGuard;
             juce::MessageManager::callAsync (
                 [this, guard, generation, pred, summary, explanation, rate = captureRate,
                  left = std::move (learnAudioPendingL), right = std::move (learnAudioPendingR)] () mutable
                 {
-                    if (!guard->load (std::memory_order_acquire)) return;
+                    const std::lock_guard<std::mutex> gLock (guard->mutex);
+                    if (!guard->alive) return;
                     applyCompParamsToHost (pred.params, generation, true, pred.smartDucking);
 
                     {
@@ -1339,8 +1523,18 @@ void justCompProcessor::copyScopeHistory (std::array<ScopePoint, kScopePoints>& 
 {
     const int w = scopeWriteIdx.load (std::memory_order_acquire);
     for (int i = 0; i < kScopePoints; ++i)
-        dest[(std::size_t) i] = scopeRing[(std::size_t) ((w + i) % kScopePoints)];
+    {
+        const auto& slot = scopeRing[(std::size_t) ((w + i) % kScopePoints)];
+        dest[(std::size_t) i] = { slot.inputDb.load (std::memory_order_relaxed),
+                                  slot.outputDb.load (std::memory_order_relaxed),
+                                  slot.grDb.load (std::memory_order_relaxed),
+                                  slot.grDbR.load (std::memory_order_relaxed) };
+    }
 }
+
+void justCompProcessor::startUpdateCheck() { updates->start(); }
+
+juce::String justCompProcessor::newerVersion() const { return updates->newerVersion(); }
 
 juce::String justCompProcessor::statusLine() const
 {
@@ -1354,6 +1548,64 @@ juce::String justCompProcessor::explanation() const
     return lastExplanation;
 }
 
+namespace
+{
+juce::String analyzeReferenceFeatures (const juce::File& file, const std::atomic<bool>* cancel,
+                                       justcomp::SignalFeatures& outRef)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr) return "Couldn't read " + file.getFileName() + ".";
+    if (!std::isfinite (reader->sampleRate) || reader->sampleRate < 8000.0 || reader->sampleRate > 384000.0)
+        return "Unsupported reference sample rate.";
+    if (reader->numChannels == 0) return "Couldn't read " + file.getFileName() + ".";
+
+    // Skip a possible quiet intro: analyse from 20 % in (stream in small chunks to avoid large heap peaks).
+    const juce::int64 total = std::max<juce::int64> (0, reader->lengthInSamples);
+    const juce::int64 start = total > (juce::int64) (reader->sampleRate * 40.0) ? total / 5 : 0;
+    const juce::int64 len = std::min<juce::int64> (std::max<juce::int64> (0, total - start),
+                                                   (juce::int64) (reader->sampleRate * 60.0));
+    if (len <= 0) return "The reference is silent.";
+
+    constexpr int kChunk = 4096;
+    const int chCount = (int) std::max (2u, reader->numChannels);
+    juce::AudioBuffer<float> buf (chCount, kChunk);
+    justcomp::FeatureAnalyzer fa;
+    fa.prepare (reader->sampleRate);
+
+    for (juce::int64 pos = 0; pos < len;)
+    {
+        if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
+        const int nRead = (int) std::min<juce::int64> (kChunk, len - pos);
+        buf.clear();
+        if (!reader->read (&buf, 0, nRead, start + pos, true, true)) break;
+        const float* lPtr = buf.getReadPointer (0);
+        const float* rPtr = reader->numChannels > 1 ? buf.getReadPointer (1) : lPtr;
+        fa.pushSamples (lPtr, rPtr, (std::size_t) nRead);
+        pos += nRead;
+    }
+    if (cancel != nullptr && cancel->load (std::memory_order_acquire)) return {};
+    outRef = fa.computeLearnFeatures();
+    if (!outRef.valid) return "The reference is silent.";
+    return {};
+}
+
+juce::String formatMatchExplanation (const juce::File& file, const justcomp::SignalFeatures& ref,
+                                     const justcomp::AiPrediction& pred, float reached)
+{
+    auto text = juce::String ("Matched ") + file.getFileNameWithoutExtension() + ": loud-to-quiet spread " +
+                juce::String (reached, 1) + " dB (reference " + juce::String (ref.dynamicSpreadDb, 1) +
+                " dB, yours was " + juce::String (pred.learnedFeatures.dynamicSpreadDb, 1) + " dB), " +
+                juce::String (pred.measuredGrDb, 1) + " dB of compression on loud parts.";
+    if (std::fabs (reached - ref.dynamicSpreadDb) > 1.0f)
+        text << (reached < ref.dynamicSpreadDb
+                     ? " Your track is already denser than the reference, so this is as light as it goes."
+                     : " The reference is denser than this compressor can get your track.");
+    return text;
+}
+} // namespace
+
 juce::String justCompProcessor::matchReference (const juce::File& file)
 {
     justcomp::AiPrediction pred;
@@ -1361,7 +1613,7 @@ juce::String justCompProcessor::matchReference (const juce::File& file)
     double learnedSr = 48000.0;
     {
         const juce::ScopedLock sl (stateLock);
-        if (!hasLearned.load() || learnAudioL.empty() || learnedPrediction.smartDucking)
+        if (!hasLearned.load (std::memory_order_acquire) || learnAudioL.empty() || learnedPrediction.smartDucking)
             return "Press Learn on your track first, then match.";
         pred = learnedPrediction;
         l = learnAudioL;
@@ -1369,46 +1621,96 @@ juce::String justCompProcessor::matchReference (const juce::File& file)
         learnedSr = learnAudioRate;
     }
 
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
-    if (reader == nullptr) return "Couldn't read " + file.getFileName() + ".";
+    justcomp::SignalFeatures ref;
+    if (const auto err = analyzeReferenceFeatures (file, nullptr, ref); err.isNotEmpty()) return err;
 
-    // Skip a possible quiet intro: analyse from 20 % in (Learn takes the first 15 s of audible audio from there).
-    const auto total = reader->lengthInSamples;
-    const auto start = total > (juce::int64) (reader->sampleRate * 40.0) ? total / 5 : 0;
-    const int len = (int) std::min<juce::int64> (total - start, (juce::int64) (reader->sampleRate * 60.0));
-    juce::AudioBuffer<float> buf ((int) std::max (2u, reader->numChannels), std::max (len, 1));
-    reader->read (&buf, 0, len, start, true, true);
-    justcomp::FeatureAnalyzer fa;
-    fa.prepare (reader->sampleRate);
-    fa.pushSamples (buf.getReadPointer (0), buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0), (std::size_t) len);
-    const auto ref = fa.computeLearnFeatures();
-    if (!ref.valid) return "The reference is silent.";
-
-    const float intensity = pIntensity->load() * 0.01f;
-    const bool autoMakeup = pAutoMakeup->load() > 0.5f;
-    const auto goal = (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load()), 0, 4);
+    const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+    const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+    pred.goal = (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
     const float reached =
         justcomp::AiEngine::matchReference (pred, ref, intensity, autoMakeup, l.data(), r.data(), l.size(), learnedSr);
-    pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup, goal);
-    const juce::ScopedLock sl (stateLock);
-    learnedPrediction = pred;
-    lastExplanation = juce::String ("Matched ") + file.getFileNameWithoutExtension() + ": loud-to-quiet spread " +
-                      juce::String (reached, 1) + " dB (reference " + juce::String (ref.dynamicSpreadDb, 1) +
-                      " dB, yours was " + juce::String (pred.learnedFeatures.dynamicSpreadDb, 1) + " dB), " +
-                      juce::String (pred.measuredGrDb, 1) + " dB of compression on loud parts.";
-    if (std::fabs (reached - ref.dynamicSpreadDb) > 1.0f)
-        lastExplanation << (reached < ref.dynamicSpreadDb
-                                ? " Your track is already denser than the reference, so this is as light as it goes."
-                                : " The reference is denser than this compressor can get your track.");
-    const auto text = lastExplanation;
+    const auto text = formatMatchExplanation (file, ref, pred, reached);
     {
-        const juce::ScopedUnlock su (stateLock);
-        applyCompParamsToHost (pred.params);
-        sendChangeMessage();
+        const juce::ScopedLock sl (stateLock);
+        learnedPrediction = pred;
+        lastExplanation = text;
     }
+    applyCompParamsToHost (pred.params);
+    sendChangeMessage();
     return text;
+}
+
+void justCompProcessor::matchReferenceAsync (const juce::File& file, std::function<void (juce::String)> onDone)
+{
+    const auto matchGen = refMatchGeneration.fetch_add (1, std::memory_order_acq_rel) + 1;
+    refMatchCancel.store (true, std::memory_order_release);
+    if (refMatchThread.joinable()) refMatchThread.join();
+    refMatchCancel.store (false, std::memory_order_release);
+
+    justcomp::AiPrediction pred;
+    std::vector<float> l, r;
+    double learnedSr = 48000.0;
+    const auto learnGen = learnGeneration.load (std::memory_order_acquire);
+    const auto stGen = stateGeneration.load (std::memory_order_acquire);
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (!hasLearned.load (std::memory_order_acquire) || learnAudioL.empty() || learnedPrediction.smartDucking)
+        {
+            if (onDone) onDone ("Press Learn on your track first, then match.");
+            return;
+        }
+        pred = learnedPrediction;
+        l = learnAudioL;
+        r = learnAudioR;
+        learnedSr = learnAudioRate;
+    }
+
+    const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+    const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+    pred.goal = (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
+
+    auto guard = callbackGuard;
+    refMatchThread = std::thread (
+        [this, guard, file, pred, audioL = std::move (l), audioR = std::move (r), learnedSr, intensity, autoMakeup,
+         learnGen, stGen, matchGen, cb = std::move (onDone)] () mutable
+        {
+            justcomp::SignalFeatures ref;
+            const auto err = analyzeReferenceFeatures (file, &refMatchCancel, ref);
+            if (refMatchCancel.load (std::memory_order_acquire)) return;
+            juce::String msg = err;
+            float reached = -1.0f;
+            if (err.isEmpty())
+            {
+                reached = justcomp::AiEngine::matchReference (pred, ref, intensity, autoMakeup, audioL.data(),
+                                                              audioR.data(), audioL.size(), learnedSr, &refMatchCancel);
+                if (refMatchCancel.load (std::memory_order_acquire)) return;
+                msg = formatMatchExplanation (file, ref, pred, reached);
+            }
+
+            juce::MessageManager::callAsync (
+                [this, guard, learnGen, stGen, matchGen, pred, err, msg, doneCb = std::move (cb)] () mutable
+                {
+                    const std::lock_guard<std::mutex> gLock (guard->mutex);
+                    if (!guard->alive) return;
+                    if (matchGen != refMatchGeneration.load (std::memory_order_acquire) ||
+                        learnGen != learnGeneration.load (std::memory_order_acquire) ||
+                        stGen != stateGeneration.load (std::memory_order_acquire) ||
+                        !hasLearned.load (std::memory_order_acquire))
+                        return;
+                    if (err.isEmpty())
+                    {
+                        undoManager.beginNewTransaction ("Match reference");
+                        {
+                            const juce::ScopedLock sl (stateLock);
+                            learnedPrediction = pred;
+                            lastExplanation = msg;
+                        }
+                        applyCompParamsToHost (pred.params);
+                        sendChangeMessage();
+                    }
+                    if (doneCb) doneCb (msg);
+                });
+        });
 }
 
 justCompProcessor::Warning justCompProcessor::currentWarning (const Telemetry& t)
@@ -1515,6 +1817,33 @@ std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
             tree.setProperty ("ai_trim", learnedPrediction.thresholdTrimDb, nullptr);
             tree.setProperty ("ai_measuredGr", learnedPrediction.measuredGrDb, nullptr);
             tree.setProperty ("ai_goal", (int) learnedPrediction.goal, nullptr);
+
+            const auto& base =
+                learnedPrediction.hasBaseParams ? learnedPrediction.baseParams : learnedPrediction.params;
+            tree.setProperty ("ai_hasBase", true, nullptr);
+            tree.setProperty ("ai_base_thresh", base.thresholdDb, nullptr);
+            tree.setProperty ("ai_base_makeup", base.makeupDb, nullptr);
+            tree.setProperty ("ai_base_ratio", base.ratio, nullptr);
+            tree.setProperty ("ai_base_attack", base.attackMs, nullptr);
+            tree.setProperty ("ai_base_release", base.releaseMs, nullptr);
+            tree.setProperty ("ai_base_knee", base.kneeDb, nullptr);
+            tree.setProperty ("ai_base_scHpf", base.scHpfHz, nullptr);
+            tree.setProperty ("ai_base_lookahead", base.lookaheadMs, nullptr);
+            tree.setProperty ("ai_base_link", base.stereoLink, nullptr);
+            tree.setProperty ("ai_base_hold", base.holdMs, nullptr);
+            tree.setProperty ("ai_base_range", base.rangeDb, nullptr);
+            tree.setProperty ("ai_base_rmsMix", base.rmsMix, nullptr);
+            tree.setProperty ("ai_base_rmsLen", base.rmsLengthMs, nullptr);
+            tree.setProperty ("ai_base_scLpf", base.scLpfHz, nullptr);
+            tree.setProperty ("ai_base_scHpfSlope", base.scHpfSlope, nullptr);
+            tree.setProperty ("ai_base_scShelfHz", base.scShelfHz, nullptr);
+            tree.setProperty ("ai_base_scShelfDb", base.scShelfDb, nullptr);
+            tree.setProperty ("ai_base_style", (int) base.style, nullptr);
+            tree.setProperty ("ai_base_autoRel", base.autoRelease, nullptr);
+            tree.setProperty ("ai_base_feedback", base.feedback, nullptr);
+            tree.setProperty ("ai_base_spectral", base.spectral, nullptr);
+            tree.setProperty ("ai_base_softClip", base.softClip, nullptr);
+            tree.setProperty ("ai_base_os", base.oversamplingOrder, nullptr);
         }
     }
     return tree.createXml();
@@ -1539,58 +1868,101 @@ void justCompProcessor::restoreLearnedFromTree (const juce::ValueTree& tree, boo
     if (tree.hasProperty ("presetName")) currentPresetName = tree.getProperty ("presetName").toString();
     if (learned)
     {
-        learnedPrediction.baseTargetGrDb = juce::jlimit (0.5f, 16.0f, (float) tree.getProperty ("ai_targetGr", 5.0));
-        learnedPrediction.referenceLevelDb = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_refDb", -16.0));
-        learnedPrediction.peakCeilingDb = juce::jlimit (-60.0f, 0.0f, (float) tree.getProperty ("ai_peakDb", -6.0));
-        learnedPrediction.params.ratio = juce::jlimit (1.0f, 100.0f, (float) tree.getProperty ("ai_ratio", 4.0));
-        learnedPrediction.params.attackMs = juce::jlimit (0.01f, 250.0f, (float) tree.getProperty ("ai_attack", 10.0));
-        learnedPrediction.params.releaseMs =
-            juce::jlimit (5.0f, 2500.0f, (float) tree.getProperty ("ai_release", 120.0));
-        learnedPrediction.params.kneeDb = juce::jlimit (0.0f, 60.0f, (float) tree.getProperty ("ai_knee", 6.0));
-        learnedPrediction.params.scHpfHz = juce::jlimit (20.0f, 400.0f, (float) tree.getProperty ("ai_scHpf", 60.0));
-        learnedPrediction.params.lookaheadMs =
-            juce::jlimit (-20.0f, 20.0f, (float) tree.getProperty ("ai_lookahead", 0.0));
-        learnedPrediction.params.stereoLink = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_link", 1.0));
-        learnedPrediction.params.holdMs = juce::jlimit (0.0f, 500.0f, (float) tree.getProperty ("ai_hold", 0.0));
-        learnedPrediction.params.rangeDb = juce::jlimit (0.0f, 48.0f, (float) tree.getProperty ("ai_range", 48.0));
-        learnedPrediction.params.rmsMix = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_rmsMix", 0.0));
-        learnedPrediction.params.rmsLengthMs =
-            juce::jlimit (1.0f, 300.0f, (float) tree.getProperty ("ai_rmsLen", 30.0));
-        learnedPrediction.params.scLpfHz =
-            juce::jlimit (1000.0f, 20000.0f, (float) tree.getProperty ("ai_scLpf", 20000.0));
-        learnedPrediction.params.scHpfSlope = juce::jlimit (0, 2, (int) tree.getProperty ("ai_scHpfSlope", 0));
-        learnedPrediction.params.scShelfHz =
-            juce::jlimit (1000.0f, 16000.0f, (float) tree.getProperty ("ai_scShelfHz", 8000.0));
-        learnedPrediction.params.scShelfDb =
-            juce::jlimit (-18.0f, 18.0f, (float) tree.getProperty ("ai_scShelfDb", 0.0));
-        learnedPrediction.params.style =
-            (justcomp::CompStyle) juce::jlimit (0, justcomp::kNumStyles - 1, (int) tree.getProperty ("ai_style", 1));
-        learnedPrediction.params.autoRelease = (bool) tree.getProperty ("ai_autoRel", false);
-        learnedPrediction.params.feedback = (bool) tree.getProperty ("ai_feedback", false);
-        learnedPrediction.params.spectral = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_spectral", 0.0));
-        learnedPrediction.params.softClip = (bool) tree.getProperty ("ai_softClip", false);
-        learnedPrediction.params.oversamplingOrder = juce::jlimit (0, 4, (int) tree.getProperty ("ai_os", 0));
+        auto finiteLimit = [] (float lo, float hi, float fallback, const juce::var& v) -> float
+        {
+            const float f = (float) v;
+            return std::isfinite (f) ? juce::jlimit (lo, hi, f) : fallback;
+        };
+        auto restoreParams = [&] (justcomp::CompParams& dst, const juce::String& pfx, const justcomp::CompParams* fb)
+        {
+            auto prop = [&] (const char* name, float defVal) -> juce::var
+            {
+                const auto key = pfx + name;
+                return tree.hasProperty (key) ? tree.getProperty (key) : juce::var (defVal);
+            };
+            dst.ratio = finiteLimit (1.0f, 100.0f, fb ? fb->ratio : 4.0f, prop ("ratio", fb ? fb->ratio : 4.0f));
+            dst.attackMs =
+                finiteLimit (0.01f, 250.0f, fb ? fb->attackMs : 10.0f, prop ("attack", fb ? fb->attackMs : 10.0f));
+            dst.releaseMs =
+                finiteLimit (5.0f, 2500.0f, fb ? fb->releaseMs : 120.0f, prop ("release", fb ? fb->releaseMs : 120.0f));
+            dst.kneeDb = finiteLimit (0.0f, 60.0f, fb ? fb->kneeDb : 6.0f, prop ("knee", fb ? fb->kneeDb : 6.0f));
+            dst.scHpfHz =
+                finiteLimit (20.0f, 400.0f, fb ? fb->scHpfHz : 60.0f, prop ("scHpf", fb ? fb->scHpfHz : 60.0f));
+            dst.lookaheadMs = finiteLimit (-20.0f, 20.0f, fb ? fb->lookaheadMs : 0.0f,
+                                           prop ("lookahead", fb ? fb->lookaheadMs : 0.0f));
+            dst.stereoLink =
+                finiteLimit (0.0f, 1.0f, fb ? fb->stereoLink : 1.0f, prop ("link", fb ? fb->stereoLink : 1.0f));
+            dst.holdMs = finiteLimit (0.0f, 500.0f, fb ? fb->holdMs : 0.0f, prop ("hold", fb ? fb->holdMs : 0.0f));
+            dst.rangeDb = finiteLimit (0.0f, 48.0f, fb ? fb->rangeDb : 48.0f, prop ("range", fb ? fb->rangeDb : 48.0f));
+            dst.rmsMix = finiteLimit (0.0f, 1.0f, fb ? fb->rmsMix : 0.0f, prop ("rmsMix", fb ? fb->rmsMix : 0.0f));
+            dst.rmsLengthMs =
+                finiteLimit (1.0f, 300.0f, fb ? fb->rmsLengthMs : 30.0f, prop ("rmsLen", fb ? fb->rmsLengthMs : 30.0f));
+            dst.scLpfHz = finiteLimit (1000.0f, 20000.0f, fb ? fb->scLpfHz : 20000.0f,
+                                       prop ("scLpf", fb ? fb->scLpfHz : 20000.0f));
+            dst.scHpfSlope = juce::jlimit (0, 2, (int) tree.getProperty (pfx + "scHpfSlope", fb ? fb->scHpfSlope : 0));
+            dst.scShelfHz = finiteLimit (1000.0f, 16000.0f, fb ? fb->scShelfHz : 8000.0f,
+                                         prop ("scShelfHz", fb ? fb->scShelfHz : 8000.0f));
+            dst.scShelfDb = finiteLimit (-18.0f, 18.0f, fb ? fb->scShelfDb : 0.0f,
+                                         prop ("scShelfDb", fb ? fb->scShelfDb : 0.0f));
+            dst.style = (justcomp::CompStyle) juce::jlimit (
+                0, justcomp::kNumStyles - 1, (int) tree.getProperty (pfx + "style", fb ? (int) fb->style : 1));
+            dst.autoRelease = (bool) tree.getProperty (pfx + "autoRel", fb ? fb->autoRelease : false);
+            dst.feedback = (bool) tree.getProperty (pfx + "feedback", fb ? fb->feedback : false);
+            dst.spectral =
+                finiteLimit (0.0f, 1.0f, fb ? fb->spectral : 0.0f, prop ("spectral", fb ? fb->spectral : 0.0f));
+            dst.softClip = (bool) tree.getProperty (pfx + "softClip", fb ? fb->softClip : false);
+            dst.oversamplingOrder =
+                juce::jlimit (0, 4, (int) tree.getProperty (pfx + "os", fb ? fb->oversamplingOrder : 0));
+        };
+
+        learnedPrediction.baseTargetGrDb =
+            finiteLimit (0.5f, 16.0f, 5.0f, tree.getProperty ("ai_targetGr", 5.0));
+        learnedPrediction.referenceLevelDb =
+            finiteLimit (-60.0f, 0.0f, -16.0f, tree.getProperty ("ai_refDb", -16.0));
+        learnedPrediction.peakCeilingDb =
+            finiteLimit (-60.0f, 0.0f, -6.0f, tree.getProperty ("ai_peakDb", -6.0));
+        restoreParams (learnedPrediction.params, "ai_", nullptr);
+        if ((bool) tree.getProperty ("ai_hasBase", false) || tree.hasProperty ("ai_base_ratio"))
+        {
+            learnedPrediction.baseParams = learnedPrediction.params;
+            restoreParams (learnedPrediction.baseParams, "ai_base_", &learnedPrediction.params);
+            learnedPrediction.baseParams.thresholdDb = finiteLimit (
+                -60.0f, 0.0f, learnedPrediction.params.thresholdDb,
+                tree.getProperty ("ai_base_thresh", learnedPrediction.params.thresholdDb));
+            learnedPrediction.baseParams.makeupDb = finiteLimit (
+                -24.0f, 24.0f, learnedPrediction.params.makeupDb,
+                tree.getProperty ("ai_base_makeup", learnedPrediction.params.makeupDb));
+            learnedPrediction.hasBaseParams = true;
+        }
+        else
+        {
+            learnedPrediction.baseParams = learnedPrediction.params;
+            learnedPrediction.hasBaseParams = true;
+        }
         learnedPrediction.smartDucking = (bool) tree.getProperty ("ai_ducking", false);
         learnedPrediction.detectedProfile = (justcomp::SourceProfile) juce::jlimit (
             0, justcomp::kNumProfiles, (int) tree.getProperty ("ai_profile", 1));
-        learnedPrediction.confidence = juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_conf", 0.9));
+        learnedPrediction.confidence = finiteLimit (0.0f, 1.0f, 0.9f, tree.getProperty ("ai_conf", 0.9));
         learnedPrediction.learnedFeatures.valid = (bool) tree.getProperty ("ai_featValid", false);
         learnedPrediction.learnedFeatures.rmsP90Db =
-            juce::jlimit (-70.0f, 0.0f, (float) tree.getProperty ("ai_p90Db", learnedPrediction.referenceLevelDb));
-        learnedPrediction.learnedFeatures.rmsP50Db = juce::jlimit (
-            -70.0f, 0.0f, (float) tree.getProperty ("ai_p50Db", learnedPrediction.referenceLevelDb - 4.0f));
+            finiteLimit (-70.0f, 0.0f, learnedPrediction.referenceLevelDb,
+                         tree.getProperty ("ai_p90Db", learnedPrediction.referenceLevelDb));
+        learnedPrediction.learnedFeatures.rmsP50Db =
+            finiteLimit (-70.0f, 0.0f, learnedPrediction.referenceLevelDb - 4.0f,
+                         tree.getProperty ("ai_p50Db", learnedPrediction.referenceLevelDb - 4.0f));
         learnedPrediction.learnedFeatures.attackSharpness =
-            juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_sharp", 7.0));
+            finiteLimit (0.0f, 40.0f, 7.0f, tree.getProperty ("ai_sharp", 7.0));
         learnedPrediction.learnedFeatures.transientDensity =
-            juce::jlimit (0.0f, 30.0f, (float) tree.getProperty ("ai_trans", 4.0));
+            finiteLimit (0.0f, 30.0f, 4.0f, tree.getProperty ("ai_trans", 4.0));
         learnedPrediction.learnedFeatures.decayRate =
-            juce::jlimit (0.0f, 20.0f, (float) tree.getProperty ("ai_decay", 2.0));
+            finiteLimit (0.0f, 20.0f, 2.0f, tree.getProperty ("ai_decay", 2.0));
         learnedPrediction.learnedFeatures.subEnergyRatio =
-            juce::jlimit (0.0f, 1.0f, (float) tree.getProperty ("ai_sub", 0.35));
-        learnedPrediction.learnedFeatures.crestDb =
-            juce::jlimit (0.0f, 40.0f, (float) tree.getProperty ("ai_crest", 10.0));
-        learnedPrediction.thresholdTrimDb = juce::jlimit (-12.0f, 12.0f, (float) tree.getProperty ("ai_trim", 0.0));
-        learnedPrediction.measuredGrDb = (float) tree.getProperty ("ai_measuredGr", -1.0);
+            finiteLimit (0.0f, 1.0f, 0.35f, tree.getProperty ("ai_sub", 0.35));
+        learnedPrediction.learnedFeatures.crestDb = finiteLimit (0.0f, 40.0f, 10.0f, tree.getProperty ("ai_crest", 10.0));
+        learnedPrediction.thresholdTrimDb =
+            finiteLimit (-12.0f, 12.0f, 0.0f, tree.getProperty ("ai_trim", 0.0));
+        learnedPrediction.measuredGrDb =
+            finiteLimit (-1.0f, 60.0f, -1.0f, tree.getProperty ("ai_measuredGr", -1.0));
         learnedPrediction.goal = (justcomp::AiGoal) juce::jlimit (0, 4, (int) tree.getProperty ("ai_goal", 0));
     }
     hasLearned.store (learned, std::memory_order_release);
@@ -1604,22 +1976,54 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
     justcomp::sanitizeStateParameters (*this, tree);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     invalidateLearn();
+    const bool onMessageThread = juce::MessageManager::existsAndIsCurrentThread();
+    std::uint64_t stGen = 0;
     {
         const juce::ScopedLock sl (stateLock);
+        stGen = stateGeneration.fetch_add (1, std::memory_order_acq_rel) + 1;
         restoreLearnedFromTree (tree, false);
+        if (!onMessageThread) justcomp::restoreStateParameters (*this, tree);
     }
-    apvts.replaceState (tree);
-    justcomp::restoreStateParameters (*this, apvts.state);
-    suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
-    if (snapDsp) // host restore; signal audio thread to snap DSP without racing processBlock
+
+    if (onMessageThread)
     {
-        snapDspRequested.store (true, std::memory_order_release);
-        undoManager.clearUndoHistory();
+        apvts.replaceState (tree);
+        justcomp::restoreStateParameters (*this, apvts.state);
+        syncCurrentProgramFromPresetName();
+        suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+        if (snapDsp) // host restore; signal audio thread to snap DSP without racing processBlock
+        {
+            snapDspRequested.store (true, std::memory_order_release);
+            undoManager.clearUndoHistory();
+        }
+        const int lat = justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load());
+        reportedLatency.store (lat, std::memory_order_relaxed);
+        setLatencySamples (lat);
+        sendChangeMessage();
+        return;
     }
-    const int lat = justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load());
-    reportedLatency.store (lat, std::memory_order_relaxed);
-    setLatencySamples (lat);
-    sendChangeMessage();
+
+    suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+    if (snapDsp) snapDspRequested.store (true, std::memory_order_release);
+    latencyDirty.store (true, std::memory_order_release);
+
+    auto guard = callbackGuard;
+    juce::MessageManager::callAsync (
+        [this, guard, stGen, tree, snapDsp] () mutable
+        {
+            const std::lock_guard<std::mutex> gLock (guard->mutex);
+            if (!guard->alive || stGen != stateGeneration.load (std::memory_order_acquire)) return;
+            suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+            apvts.replaceState (tree);
+            justcomp::restoreStateParameters (*this, apvts.state);
+            syncCurrentProgramFromPresetName();
+            suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
+            if (snapDsp) undoManager.clearUndoHistory();
+            latencyDirty.store (false, std::memory_order_release);
+            const int lat = justcomp::Compressor::latencyFor (readBaseParams(), currentSampleRate.load());
+            if (reportedLatency.exchange (lat, std::memory_order_relaxed) != lat) setLatencySamples (lat);
+            sendChangeMessage();
+        });
 }
 
 // ---------------------------------------------------------------- presets
@@ -1934,6 +2338,21 @@ constexpr const char* kPresetParamIds[]{
 } // namespace
 
 int justCompProcessor::getNumPrograms() { return (int) factoryPresets().size(); }
+
+void justCompProcessor::syncCurrentProgramFromPresetName()
+{
+    const auto& presets = factoryPresets();
+    const auto name = presetName();
+    currentProgram = -1;
+    for (int i = 0; i < (int) presets.size(); ++i)
+    {
+        if (name == presets[(std::size_t) i].name)
+        {
+            currentProgram = i;
+            break;
+        }
+    }
+}
 
 const juce::String justCompProcessor::getProgramName (int index)
 {

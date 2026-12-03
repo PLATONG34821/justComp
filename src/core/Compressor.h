@@ -263,6 +263,20 @@ public:
     /** Magnitude response (dB) of the sidechain HPF + LPF + bell chain at `freqHz`, for drawing the EQ curve. */
     static float sidechainResponseDb (const CompParams& p, double freqHz, double sampleRate);
 
+    struct SidechainCurve
+    {
+        struct Section
+        {
+            double g = 0.1, k = 1.4142135623730951;
+            double m0 = 1.0, m1 = 0.0, m2 = 0.0;
+        };
+        std::array<Section, kMaxScSections> sections{};
+        int count = 0;
+        double sampleRate = 48000.0;
+        float responseDb (double freqHz) const noexcept;
+    };
+    static SidechainCurve buildSidechainCurve (const CompParams& p, double sampleRate);
+
     /** Analytical initial makeup estimate used right when Smart Learn completes. */
     static float estimateAutoMakeupDb (float thresholdDb, float ratio, float kneeDb, float refLevelDb = -14.0f);
 
@@ -272,15 +286,18 @@ public:
 private:
     struct Biquad
     {
-        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
-        float z1 = 0.0f, z2 = 0.0f;
-        void reset() { z1 = z2 = 0.0f; }
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+        double z1 = 0.0, z2 = 0.0;
+        void reset() { z1 = z2 = 0.0; }
         float process (float x)
         {
-            const float y = b0 * x + z1;
-            z1 = b1 * x - a1 * y + z2;
-            z2 = b2 * x - a2 * y;
-            return y;
+            const double dx = (double) x;
+            const double y = b0 * dx + z1;
+            z1 = b1 * dx - a1 * y + z2;
+            z2 = b2 * dx - a2 * y;
+            if (std::fabs (z1) < 1.0e-25) z1 = 0.0;
+            if (std::fabs (z2) < 1.0e-25) z2 = 0.0;
+            return (float) y;
         }
     };
 
@@ -346,7 +363,6 @@ private:
         AnalogState driveAn{};      // Drive stage Tube / Transformer models
         float clipPrevX = 0.0f;     // ADAA state for output soft clipper
         float drivePrevU = 0.0f;    // ADAA state for the drive stage (pre-scaled domain)
-        float driveDcX = 0.0f, driveDcY = 0.0f;
         int holdLeft = 0; // samples left before release may start
 
         void reset() { *this = {}; }
@@ -385,7 +401,7 @@ private:
         std::array<std::array<float, kRing>, kMaxSurroundCh> delay{};
         std::array<float, kRing> req{};
         std::array<float, kSmooth> held{};
-        float heldSum = (float) kSmooth, relState = 1.0f;
+        float relState = 1.0f;
         int pos = 0, heldPos = 0;
         void reset();
         /** Pushes one frame, returns the frame from `kTpLimiterLatency` samples ago limited to `ceilLin`. */
@@ -431,9 +447,10 @@ private:
     void updateSidechainFilters (double effectiveSr);
     static int designSidechain (const CompParams& p, double rate, std::array<SvfCoeffs, kMaxScSections>& out);
     void setupLufsFilters (double baseSr);
-    void processSingleSampleAtRate (float dryL, float dryR, float scInL, float scInR, double rate, float& wetL,
-                                    float& wetR, float& detDbOut, float& grDbOutL, float& grDbOutR, float& scOutL,
-                                    float& scOutR, bool extDuckSpectralActive);
+    void processSingleSampleAtRate (float dryL, float dryR, float scInL, float scInR, double rate, float makeupLin,
+                                    bool applyPostDrive, float& rawCompL, float& rawCompR, float& wetL, float& wetR,
+                                    float& detDbOut, float& grDbOutL, float& grDbOutR, float& scOutL, float& scOutR,
+                                    bool extDuckSpectralActive);
     float processSpectralStereo (float& xL, float& xR, float scL, float scR, bool extSpectralDuck, bool updateTargets,
                                  float& grL, float& grR) noexcept;
     void spectralDetect (SpectralChannel& sp, double detIn, bool extSpectralDuck) noexcept;
@@ -449,7 +466,8 @@ private:
     static float fetAttenuator (float x, float gain) noexcept;
     float computeDynamicGrSample (int ch, ChannelEnvelope& e, float detDb, float rmsLin, const CompParams& curve,
                                   int holdSamples, bool fbActive, float fbSlopeScale) noexcept;
-    float saturateStyle (float x, int ch, ChannelEnvelope& e, CompStyle style, float grDb, bool useAdaa) noexcept;
+    float saturateStyle (float x, float preGainX, int ch, ChannelEnvelope& e, CompStyle style, float grDb,
+                         bool useAdaa) noexcept;
     float softClipAdaa (float x, ChannelEnvelope& e, float ceilingDb) noexcept;
 
     double sr = 48000.0;
@@ -481,7 +499,7 @@ private:
     float mastFastRelCoeff = 0.995f, mastSlowRelCoeff = 0.9998f;
     float autoFastRelCoeff = 0.995f, autoSlowRelCoeff = 0.9998f;
     float detReleaseAlpha = 0.99f, rmsAlpha = 0.99f, longRmsAlpha = 0.999f;
-    float specEnvAlpha = 0.99f, specTargetSmooth = 0.98f;
+    float specEnvAlpha = 0.99f;
     float dcBlockAlpha = 0.9993f, optoChargeUp = 0.0004f, optoChargeDown = -0.00015f;
     float optoDetAlpha = 0.85f, punchOnsetInc = 0.015f, punchOnsetDecay = 0.999f;
     float mastSideHpAlpha = 0.985f, mastSideHpState = 0.0f;
@@ -489,7 +507,7 @@ private:
     float cachedRmsLengthMs = -1.0f;
     float cachedPeakRelMs = -1.0f, cachedRmsRelMs = -1.0f;
     float crestThresholdLin = 2.29f;
-    float driveDcAlpha = 0.9993f, tpRelCoeff = 0.9995f;
+    float tpRelCoeff = 0.9995f;
     float xfLeak = 0.9996f, xfInt = 0.005f, tubeRel = 0.9999f, tubeCharge = 0.04f; // analog model rate coefficients
     std::array<float, kSpectralBands> specDetWeight{}, specCutWeight{};
     float specPokeOffsetDb = 2.5f, specEqKScale = 1.0f;
@@ -525,13 +543,18 @@ private:
     int activeLookaheadSamplesBase = 0;
     int activeNegLookaheadSamplesBase = 0;
 
-    // 1x..16x oversampler (main audio path + dry delay alignment); scOversampler upsamples the external sidechain
-    StereoOversampler oversampler, scOversampler;
+    // 1x..16x oversampler (main audio path + dry phase/delay alignment); scOversampler upsamples external sidechain
+    StereoOversampler oversampler, scOversampler, dryAlignOs;
     std::vector<float> dryAlignL, dryAlignR;
     int dryAlignMask = 0;
     int dryAlignWrite = 0;
     int lastOsOrder = 0;
     bool lastMinPhaseOs = false;
+    bool prevLookActive = false, prevScLookActive = false, prevDryDelayActive = false;
+    bool prevTpActive = false, prevExtScOsActive = false, prevDryOsActive = false;
+    bool prevSurLookActive = false, prevSurScLookActive = false, prevSurDryDelayActive = false;
+    bool prevSurExtScOsActive = false, prevSurDryOsActive = false;
+    bool lastUsedSurround = false;
 
     // Closed-loop BS.1770 LUFS loudness matcher & real post-output short-term LUFS meter (runs at base 1x rate)
     Biquad kwInShelfL, kwInShelfR, kwInHpL, kwInHpR;
@@ -546,7 +569,7 @@ private:
 
     // Surround channels (used when numChannels > 2 in processMulti; allocated only if prepare(..., maxChannels > 2))
     std::vector<SurroundChannel> surround;
-    std::vector<StereoOversampler> surOs, surScOs; // one stereo oversampler per channel pair (main path / sidechain)
+    std::vector<StereoOversampler> surOs, surScOs, surDryOs; // one stereo oversampler per channel pair
     double surLufsInPower = 1.0e-6, surLufsCompPower = 1.0e-6;
     bool surLufsSeeded = false;
     float surRecentCompPeak = 0.1f;

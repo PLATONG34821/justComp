@@ -2,230 +2,163 @@
 
 ## Building
 
-You need CMake ≥ 3.28, Ninja and a C++20 compiler: the Xcode command-line tools on macOS, Visual
-Studio 2022 (run from a "Developer" command prompt) on Windows, GCC or Clang on Linux plus JUCE's
-packages and libcurl for HTTPS (see `.github/workflows/build.yml`). JUCE is downloaded by CMake
-(pinned version, checked against its SHA-256). The Smart Learn and Auto-Ride weights are compiled
-into `src/core/ModelWeights.h` and `src/core/RideWeights.h`, so no Python setup is needed to build.
+**Prerequisites:**
+- **CMake ≥ 3.28**, **Ninja**, and a **C++20** compiler
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`) and Ninja (`brew install ninja`)
+- **Windows:** Visual Studio 2022 with C++ Desktop tools (run from an x64 Developer Command Prompt)
+- **Linux:** GCC or Clang, `libcurl4-openssl-dev`, `xvfb` (for headless UI/host tests), and JUCE X11/ALSA/JACK/OpenGL/FreeType/Fontconfig packages (see [`.github/workflows/build.yml`](../.github/workflows/build.yml))
+
+CMake automatically fetches pinned **JUCE 8.0.15** and verifies its SHA-256 hash. Smart Learn and Auto-Ride weights are compiled directly into `src/core/ModelWeights.h` and `src/core/RideWeights.h`, so Python is not required to build the plug-in.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The plug-ins are in `build/justComp_artefacts/Release/`, and are also installed for you:
+Pass `-DJUSTCOMP_INSTALL_PLUGINS=OFF` to skip copying built plug-ins into your user plug-in folders:
 
-- **macOS:** VST3 and AU in `~/Library/Audio/Plug-Ins/`. Local builds are ad-hoc signed, so they
-  run on the machine that built them.
-- **Linux:** VST3 in `~/.vst3/`.
-- **Windows:** copy `justComp.vst3` to `C:\Program Files\Common Files\VST3\` (needs admin rights).
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUSTCOMP_INSTALL_PLUGINS=OFF
+cmake --build build
+```
 
-Every push is built and tested on macOS, Windows and Linux by GitHub Actions
-(`.github/workflows/build.yml`); the built plug-ins can be downloaded from each run.
+**Build outputs (`0.0.1`):**
+- **VST3 (all platforms):** `build/justComp_artefacts/Release/VST3/justComp.vst3`
+- **AU (macOS):** `build/justComp_artefacts/Release/AU/justComp.component`
+- **Developer tools:** `build/justcomp_selftest`, `build/justcomp_features`, `build/justcomp_uitest_artefacts/Release/justcomp_uitest`, `build/justcomp_host_test_artefacts/Release/justcomp_host_test`
+
+When `JUSTCOMP_INSTALL_PLUGINS=ON` (default), macOS builds are ad-hoc signed and installed to `~/Library/Audio/Plug-Ins/VST3/` and `~/Library/Audio/Plug-Ins/Components/`, and Linux builds are installed to `~/.vst3/`. On Windows, copy `justComp.vst3` to `C:\Program Files\Common Files\VST3\` with administrator privileges.
 
 ## Testing
 
+Set `JUSTCOMP_DATA_DIR` to an absolute temporary path so tests do not touch your user presets or update-check cache (setting `JUSTCOMP_DATA_DIR` also disables automatic update checks; you can also set `JUSTCOMP_NO_UPDATE_CHECK=1`).
+
 ```sh
+# 1. Core DSP and AI self-test
 ./build/justcomp_selftest
-./build/justcomp_uitest_artefacts/Release/justcomp_uitest docs/screenshots
-auval -v aumf Jc01 Cvtl
-pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio/Plug-Ins/VST3/justComp.vst3
+
+# 2. Headless UI & processor test (writes Retina PNGs into docs/screenshots/)
+JUSTCOMP_DATA_DIR=/tmp/justcomp-test ./build/justcomp_uitest_artefacts/Release/justcomp_uitest docs/screenshots
+
+# 3. Host-level VST3 check through JUCE's plug-in host (omit --vst3 on macOS to test installed VST3 + AU)
+JUSTCOMP_DATA_DIR=/tmp/justcomp-test ./build/justcomp_host_test_artefacts/Release/justcomp_host_test --vst3 build/justComp_artefacts/Release/VST3/justComp.vst3
+
+# 4. External validators
+pluginval --strictness-level 10 --validate-in-process --validate build/justComp_artefacts/Release/VST3/justComp.vst3
+auval -v aumf Jc01 Cvtl   # macOS only
 ```
 
-- `justcomp_selftest`: deterministic DSP and AI checks (gain computer, Clean / VCA / Opto / FET
-  topologies, 2x–16x Linear and Minimum-Phase oversampling, lookahead PDC, soft clipper, stereo link
-  and M/S routing, external sidechain and Smart Ducking, 4-band spectral taming, BS.1770-4 LUFS
-  auto-makeup, Smart Learn, Auto-Ride and a CPU benchmark).
-- `justcomp_uitest`: runs the real plug-in processor and editor without a DAW, renders Retina PNGs
-  (the README screenshots come from it), and verifies window geometry, oversampling PDC latency,
-  Smart Learn (including silence gating, early Finish and full 15 s completion), Auto-Ride,
-  factory and user presets, Undo / Redo, A/B slots, DAW state save/reload, warnings and version
-  comparison.
-- `auval` (macOS) and [pluginval](https://github.com/Tracktion/pluginval) (strictness 10, all three
-  OSes in CI) validate host integration, parameter thread safety, state restore and GUI handling.
+On headless Linux, prefix `justcomp_uitest`, `justcomp_host_test`, and `pluginval` with `xvfb-run -a`.
+
+| Target | What it checks |
+|---|---|
+| `justcomp_selftest` | Deterministic DSP & AI suite: gain computer, all 7 topologies (`Clean`, `VCA`, `Opto`, `FET`, `Mastering`, `Punch`, `Vari-Mu`), 2x–16x Linear and Minimum-Phase oversampling, lookahead PDC, soft clipper, stereo link & M/S routing, external sidechain & Smart Ducking, 16-band spectral taming, BS.1770-4 LUFS auto-makeup, Smart Learn, Auto-Ride, and a CPU benchmark |
+| `justcomp_uitest` | Instantiates the real processor and editor without a DAW, captures PNG screenshots, and checks window geometry, oversampling PDC latency, Smart Learn (silence gating, 3 s early Finish, 15 s completion), Auto-Ride, factory & user presets, Undo / Redo, A/B compare, DAW state recall, warnings, and version comparison |
+| `justcomp_host_test` | Loads the built plug-in through JUCE's real plug-in host (`--vst3` for an uninstalled bundle; installed VST3 + AU on macOS when omitted) and verifies parameter parity across formats, finite audio & steady latency, full session recall, malformed/empty state resilience, and editor open/close/reopen |
+| `justcomp_features` | Developer CLI for dataset feature extraction (`extract`, `extract-slakh`), evaluating the compiled Smart Learn model (`eval`), verifying `refineOnAudio` (`learn-check`), and tuning Auto-Ride (`ride-train`) |
+| `pluginval` | Tracktion strictness-level 10 host validation across macOS, Windows, and Linux in CI |
+| `auval` | Apple Audio Unit validation (`aumf Jc01 Cvtl`) on macOS |
 
 ## Code layout
 
-```
-src/core/      Real-time DSP, analyzer and embedded AI. Plain C++, no JUCE.
-  Compressor.*   dynamics engine: 5 modes, 4 styles, feedback detector, 5-band SC EQ,
-                 4-band TPT spectral taming, lookahead PDC, M/S routing, soft clipper,
-                 BS.1770-4 LUFS auto-makeup
-  Oversampler.h  2x / 4x / 8x / 16x halfband oversampling (Linear FIR and Minimum-Phase IIR)
-  Analyzer.*     26-feature audio analyzer (level, crest, transient, 8-band spectrum, tone)
-  AiEngine.*     Smart Learn classifier + settings predictor, refineOnAudio, Match Reference,
-                 and live Auto-Ride
-  ModelWeights.h compiled Smart Learn neural weights (generated by scripts/train_model.py)
-  RideWeights.h  compiled Auto-Ride coefficients (generated by justcomp_features ride-train)
-src/io/        Network (JUCE).
-  UpdateCheck.*  once-a-day GitHub Releases version check (off with JUSTCOMP_NO_UPDATE_CHECK or JUSTCOMP_DATA_DIR)
-  SupportPaths.h where support files go (JUSTCOMP_DATA_DIR=<absolute folder> keeps a run's files there)
-src/plugin/    The plug-in.
-  PluginProcessor.*  APVTS parameters, lock-free FIFO to analyzer thread, warnings, presets,
-                     Undo / Redo, A/B compare, DAW state
-  PluginEditor.*     900 × 566 window, five tabs (Main, Dynamics, Sidechain, Output, AI)
-  ui/                theme (Inter font, colours, Phosphor icons, buttons) and widgets (gain
-                     reduction ring, scope / transfer curve / SC EQ spectrum, knobs, menus)
-tools/         Developer tools, not shipped (selftest, uitest, features).
-scripts/       train_model.py — trains Smart Learn weights and writes src/core/ModelWeights.h.
-resources/     Embedded Inter fonts, and the font and icon licences.
-docs/          This file and the README screenshots.
-cmake/         Packaging (macOS ad-hoc signing and local plug-in install).
-.github/       CI: build, tests, pluginval, auval, zips, macOS .pkg and draft releases.
-```
+| Path | Purpose |
+|---|---|
+| `src/core/` | Real-time DSP, feature analyzer, and embedded AI in plain C++ (no JUCE): `Compressor.{h,cpp}`, `Oversampler.h`, `FeatureAnalyzer.{h,cpp}`, `Analyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `AiEngine.{h,cpp}`, `ModelWeights.h`, `RideWeights.h` |
+| `src/io/` | JUCE filesystem and network helpers: `SupportPaths.h` (`JUSTCOMP_DATA_DIR`, `JUSTCOMP_NO_UPDATE_CHECK`), `UpdateCheck.{h,cpp}` (once-a-day GitHub release tag check) |
+| `src/plugin/` | JUCE plug-in layer: `PluginProcessor.{h,cpp}` (APVTS parameters, lock-free FIFO to analyzer thread, warnings, 26 factory presets, Undo/Redo, A/B, state serialization), `PluginEditor.{h,cpp}` (900 × 566 window, 7 tabs: Main, Dynamics, Spectral, Sidechain, Color, Output, AI), `StateParameters.h`, and `ui/` (`ThemeCore`, `ThemeButtons`, `Theme`, `Widgets`, `TabButton`, `PresetMenu`, `ParameterText`) |
+| `tools/` | Unshipped test and dataset tools: `selftest.cpp`, `uitest.cpp`, `host_test.cpp`, `features.cpp`, `AnalyzerChecks.h`, `StateChecks.h`, `Check.h`, `UiTest.h` |
+| `scripts/` | Python standard-library training scripts: `train_model.py` (generates `src/core/ModelWeights.h`) and `relabel_slakh.py` (relabels older Slakh CSVs to 12 classes) |
+| `resources/` | Embedded `Inter` font files (`resources/fonts/*.ttf`) and third-party license texts (`resources/fonts/OFL-LICENSE.txt`, `resources/icons/PHOSPHOR-LICENSE.txt`) |
+| `docs/` | This guide (`DEVELOPMENT.md`) and UI test screenshots (`screenshots/`) |
+| `cmake/` | Build and packaging helpers: `SuiteSetup.cmake` (JUCE 8.0.15 FetchContent, compiler policy), `SuiteTargets.cmake` (fonts & compile definitions), `Packaging.cmake` (macOS ad-hoc signing & local install) |
+| `.github/` | GitHub Actions workflows: `workflows/build.yml` (CI build, tests, `pluginval`, `auval`, zips, `.pkg`, draft release with `SHA256SUMS`) and `workflows/notify-justaudio.yml` |
 
 ## Where files go
 
-| What | Where |
-|---|---|
-| User presets (`.jcpreset` XML files) | `<app data>/Audio/Presets/justComp/` (on macOS: `~/Library/Audio/Presets/justComp/`) |
-| Update-check cache and dismissed version (`update-check.json`, `update-dismissed.txt`) | `<support dir>/justComp/` |
+| What | macOS | Windows | Linux |
+|---|---|---|---|
+| **User presets** (`.jcpreset` XML) | `~/Library/Audio/Presets/justComp/` | `%APPDATA%\Audio\Presets\justComp\` | `~/.config/Audio/Presets/justComp/` |
+| **Support data** (`update-check.json`, `update-dismissed.txt`) | `~/Library/Application Support/justComp/` | `%APPDATA%\justComp\` | `~/.config/justComp/` |
+| **VST3 plug-in** | `~/Library/Audio/Plug-Ins/VST3/justComp.vst3` (or `/Library/Audio/Plug-Ins/VST3/` via `.pkg`) | `C:\Program Files\Common Files\VST3\justComp.vst3` | `~/.vst3/justComp.vst3` |
+| **AU plug-in** | `~/Library/Audio/Plug-Ins/Components/justComp.component` (or `/Library/Audio/Plug-Ins/Components/` via `.pkg`) | — | — |
 
-`<app data>` is `~/Library` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux; `<support dir>`
-is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows and `~/.config` on Linux.
-DAW projects store all parameters plus the learned AI state (not the 15 s audio buffer—press Learn
-again to re-test or match a reference after reopening a project).
+- **`JUSTCOMP_DATA_DIR`:** when set to an absolute directory path, presets go to `<JUSTCOMP_DATA_DIR>/presets`, support data goes to `<JUSTCOMP_DATA_DIR>/support`, and update checks are turned off.
+- **DAW session state & `stateVersion`:** DAW projects store all parameter values, `stateVersion` (`kStateVersion = 1` in `PluginProcessor.h`; older sessions without it read as `0`), and the learned AI state (profile, confidence, base/predicted parameters, target GR, explanation). The 15 s audio buffer is not saved in sessions, so press **Learn** again if you want to re-test settings or run **Match Reference** after reopening a project.
+- **Uninstalling:** deleting the `.vst3` / `.component` bundles removes the plug-in without deleting user presets or the `justComp` support folder; remove those directories manually if you want a clean wipe.
 
 ## Under the hood
 
-- **Smart Learn:** listens to 15 s of active audio (> −58 dBFS; pauses don't count, **Finish** early
-  after 3 s) via a lock-free SPSC FIFO, classifies the source across 12 profiles (`Vocal`, `Drums`,
-  `Bass`, `Bus`, `Guitar`, `Keys`, `Synth`, `Strings`, `Horns`, `Organ`, `Pad`, `Woodwinds`), and sets 21 DSP parameters
-  (Threshold, Ratio, Attack, Release, Auto-Release, Feedback, Spectral, Knee, Hold, Range, RMS Mix &
-  Length, Sidechain HPF + Slope, Sidechain LPF, Sidechain High Shelf, Style, Lookahead, Stereo Link,
-  Soft Clip and Oversampling) while resetting leftover preset bands. Switches to **Smart Ducking**
-  when `Ext SC` is active.
-- **Tested on your audio:** Smart Learn keeps the 15 s it heard, plays it through the real
-  compressor (`AiEngine::refineOnAudio`), nudges the threshold until loud parts hit the target gain
-  reduction, and writes a one-line explanation on the AI page.
-- **Live Auto-Ride:** compares a 400 ms short-term window against the 15 s learned baseline (or a
-  2.5 s phrase window when unlearned) on the background thread, smoothly riding threshold, attack,
-  release, ratio and sidechain HPF while freezing on silence.
+- **Smart Learn:** buffers up to 15 s of active audio (`> −58 dBFS`; silent frames are skipped, **Finish** unlocks after 3 s) over a lock-free SPSC FIFO. A 26-feature analyzer drives a neural classifier across 12 profiles (`Vocal`, `Drums`, `Bass`, `Bus`, `Guitar`, `Keys`, `Synth`, `Strings`, `Horns`, `Organ`, `Pad`, `Woodwinds`) and a parameter predictor MLP (`14 base features + 12 class probabilities → 14 parameters`), plus source-conditioned settings (style, auto-release, feedback, spectral amount, SC HPF slope, soft clip, oversampling). When `Ext SC` is enabled, Smart Learn switches to **Smart Ducking**.
+- **Tested on your audio (`AiEngine::refineOnAudio`):** plays the captured 15 s buffer through the actual `Compressor` and adjusts the threshold until loud parts (80th percentile of active blocks) hit the target gain reduction, then writes a one-line explanation for the **AI** tab.
+- **Match Reference:** analyzes a user-chosen audio file (`WAV`, `AIFF`, `FLAC`, `MP3`, or `Ogg`, skipping quiet intros) and searches for the threshold that matches its loud-to-quiet spread (`dynamicSpreadDb`) on the learned audio.
+- **Live Auto-Ride:** compares a 400 ms short-term window against the 15 s learned baseline (or a 2.5 s rolling window when unlearned) on the background analyzer thread, smoothly modulating threshold, attack, release, ratio, makeup, and sidechain HPF while freezing on silence.
 - **DSP engine:**
-  - 7 character topologies (`Clean`, `VCA`, `Opto` 3-stage LDR + 2nd-order warmth, `FET` fast grab,
-    `Mastering` bit-pure crest-switched release, `Punch` S-curve onset, `Vari-Mu` level-dependent
-    ratio) with switchable Feed-Forward / Feedback detection, program-dependent Auto-Release, and
-    tunable Peak / RMS release stages and crest threshold.
-  - Analog component models behind the coloured styles, always on and level-dependent like hardware:
-    gain-cell distortion that grows with gain reduction (FET: 2nd harmonic; VCA: low, odd; Vari-Mu:
-    strong, odd), triode make-up / push-pull output stages with grid-leak bias sag, and an output
-    transformer whose core flux saturates in the lows (with a small hysteresis loop). Opto's cell is
-    linear, as a light-dependent resistor is; its colour comes from the tube and iron. `FET` goes a
-    step further: its gain is applied by a circuit model of a 1176-style attenuator (series resistor
-    into a Shichman-Hodges JFET with drain-to-gate feedback), solved per sample with Newton's method,
-    so its distortion (worst at light gain reduction, mostly 2nd harmonic, < 0.5 % THD with limiting
-    like the original's spec) comes from the circuit equation. Its part values are chosen, not copied
-    from a schematic. Clean and
-    Mastering stay bit-pure. These are physics-based component models, not measured emulations of
-    specific hardware units.
-  - 5 modes (`Compress`, `Expand`, `Upward` with noise `Floor`, `Inflate`, `Shape`), `Hold`
-    (0–500 ms), `Range` (0–48 dB), peak/RMS detector blend (`RMS Mix` + `RMS Length` 1–300 ms).
-  - 16-band zero-latency 64-bit TPT SVF spectral taming / external spectral ducking (keyed through the
-    sidechain EQ) with Low / High range, Tilt and Selectivity.
-  - 5-band 64-bit SVF sidechain EQ (HPF/LPF 12/24/48 dB/oct, two bells ±18 dB Q 0.3–8, high shelf)
-    with live pre/post-EQ spectrum; L/R, M/S, Mid Only and Side Only routing; 0–100% stereo link;
-    external sidechain, MIDI note trigger (bypasses the SC EQ) and host tempo-synced trigger.
-  - −20 to +20 ms lookahead (positive = PDC, negative = sidechain delay); 1x–16x Linear-Phase FIR
-    (127-tap first stage) or 0-latency Minimum-Phase IIR oversampling; residual 1st-order ADAA on
-    saturation, Drive and the `tanh` soft clipper (bit-transparent below the knee, so it also runs at
-    Mix < 100%); Drive stage (Tube, Diode, Tape, Transformer; pre or post); true-peak ceiling limiter
-    (4x 16-tap sinc detector, 22 samples lookahead); closed-loop ITU-R BS.1770-4 LUFS loudness
-    matching; Output / Delta / Sidechain listen.
-  - Mono to 7.1.2 surround with the same oversampling, spectral, auto-LUFS and true-peak paths; the
-    LFE is detected on its own and excluded from the linked detector and loudness.
+  - **7 topologies:** `Clean`, `VCA`, `Opto` (3-stage LDR memory + 2nd-order warmth), `FET` (1176-style Newton-solved Shichman–Hodges JFET attenuator circuit model), `Mastering` (bit-pure crest-switched dual release), `Punch` (S-curve transient onset), and `Vari-Mu` (level-dependent ratio + tube bloom). Coloured styles use physics-based component models (gain cell, triode with grid-leak sag, saturating output transformer core); `Clean` and `Mastering` stay bit-pure.
+  - **5 modes:** `Compress`, `Expand`, `Upward` (with `Floor` gating so noise isn't lifted), `Inflate`, and `Shape`, plus `Hold` (0–500 ms), `Range` (0–48 dB), peak/RMS blend (`RMS Mix` + `RMS Length`), Feed-Forward / Feedback detection, and program-dependent `Auto-Release`.
+  - **Spectral & sidechain:** 16-band zero-latency 64-bit TPT SVF dynamic spectral taming / external spectral ducking (`Low`, `High`, `Tilt`, `Selectivity`); 5-band 64-bit SVF sidechain EQ (`HPF`, `LPF` 12/24/48 dB/oct, two bells, high shelf); `L/R`, `M/S`, `Mid Only`, `Side Only`; 0–100% stereo link; external sidechain, MIDI note trigger, and host tempo-synced trigger / Release Sync; mono up to 7.1.2 surround (LFE detected independently and excluded from linked detector and loudness).
+  - **Output stages:** −20 to +20 ms lookahead (positive = PDC main delay, negative = sidechain delay); 1x–16x Linear-Phase FIR or 0-latency Minimum-Phase IIR oversampling; 1st-order ADAA on Drive (`Tube`, `Diode`, `Tape`, `Transformer`, pre or post) and the `tanh` soft clipper; 4x 16-tap Kaiser sinc true-peak ceiling limiter (22 samples lookahead); closed-loop ITU-R BS.1770-4 LUFS loudness matching; `Output` / `Delta` / `Sidechain` listen.
 
-## Training the Smart Learn model
+### Training the Smart Learn model
 
-The source detector (`Vocal / Drums / Bass / Bus`) is trained on real, labelled stems from
-[MUSDB18-HQ](https://zenodo.org/records/3338373) (Rafii et al., 2019), using the same analyzer Smart
-Learn runs inside the plug-in, and scored on held-out test songs:
+Smart Learn's source classifier and parameter predictor are trained on [MUSDB18-HQ](https://zenodo.org/records/3338373) (`Vocal`, `Drums`, `Bass`, `Bus`) and [Slakh2100](https://zenodo.org/records/4599666) (`Guitar`, `Keys`, `Synth`, `Strings`, `Horns`, `Organ`, `Pad`, `Woodwinds`, plus additional `Drums` and `Bass`). On macOS, `extract-slakh` decodes Slakh `.flac` stems via `afconvert`. `data/` is git-ignored; only the generated C++ headers (`src/core/ModelWeights.h` and `src/core/RideWeights.h`) are committed.
 
 ```sh
 cmake --build build --target justcomp_features
-./build/justcomp_features extract data/musdb18hq data/features.csv              # stems -> Smart Learn features
-./build/justcomp_features eval data/features.csv test                           # score the built-in model
-python3 scripts/train_model.py --data data/features.csv data/slakh_features.csv # retrain -> src/core/ModelWeights.h (~10 min)
-```
 
-The other instruments come from [Slakh2100](https://zenodo.org/records/4599666) (Manilow et al.,
-2019, CC BY 4.0): 17,918 rendered guitar, keys (piano, mallets), organ, synth lead, synth pad, strings,
-brass, woodwind, drums and bass stems,
-labelled from each track's `metadata.yaml` (`data/slakh/fetch.sh` downloads the 104 GB archive,
-`fetch_meta.sh` the labels; FLAC is decoded with macOS `afconvert`):
-
-```sh
+# Extract 26-dim features from MUSDB18-HQ and Slakh2100
+./build/justcomp_features extract data/musdb18hq data/features.csv
 ./build/justcomp_features extract-slakh data/slakh/slakh2100_flac_redux data/slakh/meta data/slakh_features.csv
-./build/justcomp_features extract data/musdb18hq data/musdb_other.csv other     # real-recording check (unlabelled)
-./build/justcomp_features eval data/musdb_other.csv test
-```
 
-Feature files extracted before Organ, Pad and Woodwinds became their own sources (when they were part of Keys,
-Synth and Horns) can be relabelled from the metadata without decoding the audio again:
-
-```sh
+# Optional: relabel older Slakh feature CSVs to the 12-class layout without re-decoding audio
 python3 scripts/relabel_slakh.py data/slakh/meta data/slakh_features.csv data/slakh_features12.csv
+
+# Evaluate the compiled-in model on held-out test rows
+./build/justcomp_features eval data/features.csv test
+
+# Retrain classifier + settings predictor -> src/core/ModelWeights.h (Python stdlib only, ~10 min)
+python3 scripts/train_model.py --data data/features.csv data/slakh_features.csv
+
+# Verify refineOnAudio on unseen song remainders, or tune Auto-Ride -> src/core/RideWeights.h
+./build/justcomp_features learn-check data/musdb18hq
+./build/justcomp_features ride-train data/musdb18hq
 ```
 
-The detector uses 26 features per window: 14 for level, punch and coarse spectrum, plus 12 for tone
-(the share of each of 8 octave bands, spectral flux, zero-crossing rate and spread, and level wobble
-around a 250 ms average):
+Held-out test results for the shipped 12-source, 26-feature model:
 
 | Held-out test songs | 9 sources, 14 features | 9 sources, 26 features | **12 sources (shipped)** |
 |---|---|---|---|
 | All sources, both datasets | 80.4 % | 88.8 % | **87.6 %** |
-| MUSDB18-HQ (real recordings: vocals, drums, bass, mix) | 88.3 % | 92.1 % | **89.9 %** |
+| MUSDB18-HQ (vocals, drums, bass, mix) | 88.3 % | 92.1 % | **89.9 %** |
 | Real vocals recognised as Vocal | 85 % | 96 % | **93 %** |
 | Slakh2100 (rendered instruments) | 75.2 % | 86.7 % | **86.1 %** |
-| Real "other" stems mistaken for a voice | 15.7 % | 5.7 % | **6.5 %** |
+| Real "other" stems mistaken for Vocal | 15.7 % | 5.7 % | **6.5 %** |
 
-Splitting Organ from Keys, Pad from Synth and Woodwinds from Horns costs about a point overall (88.1 % with
-those pairs merged back) for settings that suit each: Organ is recognised 81 % of the time, Pad 72 %,
-Woodwinds 87 %.
+**Auto-Ride** (`ride-train`, 194 test stems) and **Tested on your audio** (`learn-check`, 199 test stems):
 
-Slakh's stems are rendered from MIDI, dry and in mono; training randomises stereo width and level so
-neither gives the dataset away. On MUSDB's unlabelled "other" stems (real guitars, keys and synths,
-often mixed together) it answers a single instrument 47 % of the time and Bus 47 %. `data/` is
-git-ignored: audio is never committed, only the trained weights. The settings predictor learns
-hand-written engineering rules (`rule_targets()` in `scripts/train_model.py`) evaluated on real
-measured features.
-
-**Auto-Ride** is tuned on the same songs (~75 and ~45 min across two rounds on 10 cores) and written
-to `src/core/RideWeights.h`:
-
-```sh
-./build/justcomp_features ride-train data/musdb18hq      # -> src/core/RideWeights.h
-```
-
-| Test songs (194 stems) | Section GR spread | Output spread | Score (1.0 = off) |
-|---|---|---|---|
-| Auto-Ride off | 0.89 dB | 5.23 dB | 1.000 |
-| Round 1 | 0.70 dB | 5.68 dB | 0.972 |
-| Round 2 (shipped) | 0.67 dB | 5.68 dB | 0.961 |
-
-**Tested on your audio (`refineOnAudio`)** checked on the unseen remainder of each MUSDB18-HQ test
-song:
-
-```sh
-./build/justcomp_features learn-check data/musdb18hq
-```
-
-| 199 test stems | Average miss | Within 1 dB of target |
+| Metric | Baseline (off / level estimate) | Shipped |
 |---|---|---|
-| Level estimate only | 1.70 dB | 35 % |
-| Tested on the audio | 1.14 dB | 68 % |
+| Auto-Ride section GR spread | 0.89 dB | **0.67 dB** |
+| Auto-Ride score (`1.000` = off) | 1.000 | **0.961** |
+| `refineOnAudio` average miss | 1.70 dB | **1.14 dB** |
+| `refineOnAudio` within 1 dB of target | 35 % | **68 %** |
 
 ## Third-party licences
 
-- [JUCE](https://juce.com): AGPL-3.0 / commercial
-- [Inter](https://rsms.me/inter/) font (UI typeface, embedded): SIL Open Font License 1.1, see `resources/fonts/OFL-LICENSE.txt`
-- [Phosphor Icons](https://phosphoricons.com) (UI icons, path data in `src/plugin/ui/Theme.cpp`): MIT, see `resources/icons/PHOSPHOR-LICENSE.txt`
-- [MUSDB18-HQ](https://zenodo.org/records/3338373) (training data for Smart Learn & Auto-Ride, not bundled): non-commercial use only
-- [Slakh2100](https://zenodo.org/records/4599666) (training data for Smart Learn, not bundled): CC BY 4.0
+- **[JUCE](https://juce.com) (8.0.15):** AGPL-3.0 / commercial
+- **[Inter](https://rsms.me/inter/) font** (embedded in `resources/fonts/`): SIL Open Font License 1.1 — [`resources/fonts/OFL-LICENSE.txt`](../resources/fonts/OFL-LICENSE.txt)
+- **[Phosphor Icons](https://phosphoricons.com)** (path data in `src/plugin/ui/ThemeCore.cpp` and `src/plugin/ui/Theme.cpp`): MIT — [`resources/icons/PHOSPHOR-LICENSE.txt`](../resources/icons/PHOSPHOR-LICENSE.txt)
+- **[MUSDB18-HQ](https://zenodo.org/records/3338373)** (training data for Smart Learn & Auto-Ride, not bundled): non-commercial use only
+- **[Slakh2100](https://zenodo.org/records/4599666)** (training data for Smart Learn, not bundled): CC BY 4.0
 
 ## Shared files
 
-Some files are the same in every just plug-in and come from the [justAudio](https://github.com/PLATONG34821/justAudio)
-repository's `shared/` folder (each starts with a comment saying so): the update check, `SupportPaths.h`,
-`tools/Check.h`, `.editorconfig`, `.clang-format` and the justAudio notify workflow, among others. Change them
-there and run `python3 shared/sync.py`, so the plug-ins stay alike. The suite's naming, plug-in codes and
-saved-state rules are in justAudio's `CONVENTIONS.md`.
+Files common to every **just** plug-in live under [`justAudio/shared/`](https://github.com/PLATONG34821/justAudio/tree/main/shared) and are marked at the top with a sync header (`SupportPaths.h`, `UpdateCheck.{h,cpp}`, `SourceProfile.h`, `FeatureAnalyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `StateParameters.h`, `tools/Check.h`, `tools/UiTest.h`, `tools/host_test.cpp`, `cmake/*.cmake`, `.github/workflows/build.yml`, `.clang-format`, `.editorconfig`, and others).
+
+Edit those files in `justAudio/shared/`, then sync and verify from the `justAudio` root before committing:
+
+```sh
+python3 shared/sync.py
+python3 shared/sync.py --check
+```
+
+Suite-wide naming, plug-in codes (`Cvtl` / `Jc01` / `aumf` / `com.justcomp.justcomp`), saved-state rules, and release checklists are documented in [justAudio `CONVENTIONS.md`](https://github.com/PLATONG34821/justAudio/blob/main/CONVENTIONS.md).

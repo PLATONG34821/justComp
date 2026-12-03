@@ -35,7 +35,7 @@ def read_meta(path: pathlib.Path) -> dict[str, str]:
             flush()
             stem, cls, rendered = line[2:-1], "", False
         elif "inst_class: " in line:
-            cls = line.split("inst_class: ", 1)[1]
+            cls = line.split("inst_class: ", 1)[1].strip()
         elif "audio_rendered: true" in line:
             rendered = True
     flush()
@@ -52,7 +52,8 @@ def main() -> None:
     dropped = 0
     with src.open(newline="") as fin, dst.open("w", newline="") as fout:
         reader = csv.DictReader(fin)
-        fout.write(",".join(reader.fieldnames) + "\n")
+        writer = csv.DictWriter(fout, fieldnames=reader.fieldnames, lineterminator="\n")
+        writer.writeheader()
         for row in reader:
             track = row["song"].removeprefix("slakh_")
             if track not in cache:
@@ -63,8 +64,7 @@ def main() -> None:
                 continue
             row["label"] = str(label)
             counts[label] = counts.get(label, 0) + 1
-            # Same layout as tools/features.cpp writes (song always quoted), so `justcomp_features eval` reads it too.
-            fout.write(",".join(f'"{row[k]}"' if k == "song" else row[k] for k in reader.fieldnames) + "\n")
+            writer.writerow(row)
     print(f"wrote {dst}: " + ", ".join(f"label {k}: {v}" for k, v in sorted(counts.items())) + f"; dropped {dropped}")
 
 

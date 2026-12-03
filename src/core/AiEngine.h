@@ -6,6 +6,7 @@
 #include "SourceProfile.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <string>
 
@@ -43,6 +44,8 @@ inline const char* goalName (AiGoal g)
 struct AiPrediction
 {
     CompParams params{};
+    CompParams baseParams{};
+    bool hasBaseParams = false;
     SignalFeatures learnedFeatures{}; // 15 s track baseline used to anchor Auto-Ride when available
     SourceProfile detectedProfile = SourceProfile::Vocal;
     float confidence = 0.0f;
@@ -85,16 +88,18 @@ public:
     /** Plays `numSamples` of learned audio through the real compressor and nudges the threshold until the
         compression on loud parts matches what Smart Learn aimed for (instead of trusting the level estimate). */
     static void refineOnAudio (AiPrediction& pred, float intensity, bool autoMakeup, const float* left,
-                               const float* right, std::size_t numSamples, double sampleRate);
+                               const float* right, std::size_t numSamples, double sampleRate,
+                               const std::atomic<bool>* cancel = nullptr);
 
     /** Reference matching: nudges the threshold until the learned audio, once compressed, has the same loud-to-quiet
         spread (dynamicSpreadDb) as the reference. Returns the spread reached, or -1 when nothing was learned. */
     static float matchReference (AiPrediction& pred, const SignalFeatures& reference, float intensity, bool autoMakeup,
-                                 const float* left, const float* right, std::size_t numSamples, double sampleRate);
+                                 const float* left, const float* right, std::size_t numSamples, double sampleRate,
+                                 const std::atomic<bool>* cancel = nullptr);
 
     /** GR on loud parts (80th percentile of active 512-sample blocks) for `p` on the given audio. */
     static float measureGrDb (const CompParams& p, const float* left, const float* right, std::size_t numSamples,
-                              double sampleRate);
+                              double sampleRate, const std::atomic<bool>* cancel = nullptr);
 
     /** One plain sentence on what Smart Learn chose and why. */
     static std::string explain (const AiPrediction& pred);

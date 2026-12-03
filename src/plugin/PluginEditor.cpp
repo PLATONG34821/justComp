@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 using namespace justcomp;
 using namespace justcomp::ui;
@@ -128,13 +129,13 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
     updateButton.setVisible (false);
     updateButton.onClick = [this]
     {
-        const auto v = updates->newerVersion();
+        const auto v = proc.newerVersion();
         justcomp::UpdateCheck::dismiss (v);
         justcomp::UpdateCheck::releasePage().launchInDefaultBrowser();
         updateButton.setVisible (false);
         resized();
     };
-    updates->start();
+    proc.startUpdateCheck();
 
     // ---- Hero
     addAndMakeVisible (gauge);
@@ -254,10 +255,12 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
         "spectral", "Spectral", [] (float v) { return v < 0.5f ? juce::String ("Off") : pct (v); }, false,
         Page::Spectral);
     addKnob (
-        "spec_low", "Low", [] (float v) { return v <= 20.5f ? juce::String ("Full") : hz (v); }, false, Page::Spectral);
+        "spec_low", "Low", [] (float v) { return v <= 20.5f ? juce::String ("Full") : hz (v); }, false, Page::Spectral)
+        .setParseOptions ({ true, std::numeric_limits<float>::quiet_NaN(), 20.0f });
     addKnob (
         "spec_high", "High", [] (float v) { return v >= 19500.0f ? juce::String ("Full") : hz (v); }, false,
-        Page::Spectral);
+        Page::Spectral)
+        .setParseOptions ({ true, std::numeric_limits<float>::quiet_NaN(), 20000.0f });
     addKnob (
         "spec_tilt", "Tilt", [] (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB/oct"; }, true,
         Page::Spectral)
@@ -268,10 +271,12 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
     // ---- SIDECHAIN
     addKnob ("sc_gain", "SC Gain", signedDb, true, Page::Sidechain);
     addKnob (
-        "sc_hpf", "HPF", [] (float v) { return v <= 20.5f ? juce::String ("Off") : hz (v); }, false, Page::Sidechain);
+        "sc_hpf", "HPF", [] (float v) { return v <= 20.5f ? juce::String ("Off") : hz (v); }, false, Page::Sidechain)
+        .setParseOptions ({ true, 20.0f, std::numeric_limits<float>::quiet_NaN() });
     addKnob (
         "sc_lpf", "LPF", [] (float v) { return v >= 19500.0f ? juce::String ("Off") : hz (v); }, false,
-        Page::Sidechain);
+        Page::Sidechain)
+        .setParseOptions ({ true, 20000.0f, std::numeric_limits<float>::quiet_NaN() });
     addKnob ("sc_bell_freq", "Bell", hz, false, Page::Sidechain);
     addKnob (
         "sc_bell_gain", "Bell Gain",
@@ -350,17 +355,22 @@ void justCompEditor::chooseReference()
     juce::Component::SafePointer<justCompEditor> safe (this);
     referenceChooser = std::make_unique<juce::FileChooser> ("Choose a reference song", juce::File(),
                                                             "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
-    referenceChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                   [safe] (const juce::FileChooser& fc)
-                                   {
-                                       if (safe == nullptr || !fc.getResult().existsAsFile()) return;
-                                       safe->proc.getUndoManager().beginNewTransaction ("Match reference");
-                                       const auto msg = safe->proc.matchReference (fc.getResult());
-                                       safe->refreshControls();
-                                       if (!msg.startsWith ("Matched "))
-                                           juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
-                                                                                   "Match Reference", msg);
-                                   });
+    referenceChooser->launchAsync (
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr || !fc.getResult().existsAsFile()) return;
+            safe->proc.matchReferenceAsync (
+                fc.getResult(),
+                [safe] (const juce::String& msg)
+                {
+                    if (safe == nullptr) return;
+                    safe->refreshControls();
+                    if (!msg.startsWith ("Matched "))
+                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Match Reference",
+                                                                msg, {}, safe.getComponent());
+                });
+        });
 }
 
 void justCompEditor::setupPill (PillButton& b, const juce::String& name, const juce::String& tooltip,
@@ -774,7 +784,7 @@ void justCompEditor::timerCallback()
         repaint (readoutArea);
     }
 
-    const auto newer = updates->newerVersion();
+    const auto newer = proc.newerVersion();
     const bool showUpdate =
         warning.text.isEmpty() && newer.isNotEmpty() && !justcomp::UpdateCheck::wasDismissed (newer);
     if (showUpdate != updateButton.isVisible())
@@ -786,8 +796,35 @@ void justCompEditor::timerCallback()
     knob ("makeup")->setEffectiveValue (eff.makeupDb + lastTel.autoLufsTrimDb,
                                         (rideOn || autoMakeupActive) && !lastTel.baseParams.bypass);
 
-    repaint (readoutArea);
-    if (page == Page::Ai) repaint (aiStatusArea);
+    const bool hasSignal = lastTel.inputLufs > -68.0f || lastTel.outputLufs > -68.0f;
+    const juce::String inCaption = lastTel.tempoSync                       ? "SYNC"
+                                   : lastTel.effectiveParams.midiSidechain ? "MIDI"
+                                   : lastTel.effectiveParams.extSidechain  ? "SC"
+                                                                           : "IN";
+    const juce::String rKey = inCaption + "|" + (hasSignal ? "1" : "0") + "|" +
+                              (lastTel.inputLufs > -68.0f ? juce::String (lastTel.inputLufs, 1) : "--") + "|" +
+                              (lastTel.outputLufs > -68.0f ? juce::String (lastTel.outputLufs, 1) : "--") + "|" +
+                              (lastTel.effectiveParams.autoLufsMatch && hasSignal
+                                   ? juce::String (lastTel.autoLufsTrimDb, 1)
+                                   : "") +
+                              "|" + juce::String (lastTel.latencySamples) + "|" +
+                              (warningButton.isVisible() || updateButton.isVisible() ? "1" : "0");
+    if (rKey != lastReadoutKey)
+    {
+        lastReadoutKey = rKey;
+        repaint (readoutArea);
+    }
+    if (page == Page::Ai)
+    {
+        const juce::String aKey = proc.statusLine() + "|" + proc.explanation() + "|" +
+                                  juce::String ((int) lastTel.detectedProfile) + "|" +
+                                  juce::String (lastTel.detectedConfidence > 0.35f ? lastTel.crestDb : -1.0f, 1);
+        if (aKey != lastAiKey)
+        {
+            lastAiKey = aKey;
+            repaint (aiStatusArea);
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------- paint
@@ -865,8 +902,8 @@ void justCompEditor::paint (juce::Graphics& g)
         g.setFont (capsFont (10.0f));
         g.setColour (Palette::dim);
         g.drawText ("16-band dynamic EQ" + dot() + "0 samples latency", h, juce::Justification::centredLeft, false);
-        if (lastTel.effectiveParams.extSidechain && !lastTel.effectiveParams.midiSidechain &&
-            lastTel.effectiveParams.spectral > 0.01f)
+        if (lastTel.effectiveParams.extSidechain && lastTel.sidechainBusConnected &&
+            !lastTel.effectiveParams.midiSidechain && lastTel.effectiveParams.spectral > 0.01f)
         {
             g.setColour (Palette::accentTo);
             g.drawText ("SPECTRAL DUCK ACTIVE", h, juce::Justification::centredRight, false);

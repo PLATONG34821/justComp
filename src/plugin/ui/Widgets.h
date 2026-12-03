@@ -1,5 +1,7 @@
-#include "TabButton.h"
 #pragma once
+
+#include "ParameterText.h"
+#include "TabButton.h"
 
 #include "../PluginProcessor.h"
 #include "Theme.h"
@@ -152,7 +154,9 @@ private:
 
     juce::Rectangle<float> scopePlot() const;
     juce::Rectangle<float> curvePlot() const;
+    bool hasCurveRatioHandle() const;
     float curveRatioHandleInDb() const;
+    bool firstUpdate = true;
 
     static constexpr int kFftOrder = 12, kFftSize = 1 << kFftOrder;
     juce::dsp::FFT fft{ kFftOrder };
@@ -202,6 +206,7 @@ private:
     int inHoldCntL = 0, inHoldCntR = 0, outHoldCntL = 0, outHoldCntR = 0, grHoldCntL = 0, grHoldCntR = 0;
     float peakTpDb = -100.0f;
     bool tpClipped = false;
+    bool firstUpdate = true;
 };
 
 /** A continuous parameter as a small ring in the style of the gain-reduction gauge.
@@ -215,6 +220,7 @@ public:
 
     /** Blue dot on the ring where Auto-Ride / auto makeup has actually moved the value. */
     void setEffectiveValue (float effectivePlain, bool show);
+    void setParseOptions (ParameterParseOptions opt) { parseOptions = opt; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -230,15 +236,16 @@ private:
     float parseText (const juce::String&) const;
 
     juce::RangedAudioParameter& param;
-    juce::ParameterAttachment attachment;
     juce::String label;
     std::function<juce::String (float)> formatValue;
     bool bipolar = false;
+    ParameterParseOptions parseOptions{ true };
     juce::Label valueLabel;
 
     float currentPlain = 0.0f, effectivePlain = 0.0f;
     bool effectiveVisible = false, dragging = false;
     float dragStartNorm = 0.0f, dragStartY = 0.0f;
+    juce::ParameterAttachment attachment;
 };
 
 /** A choice parameter as one button showing "CAPTION  Value" that opens a menu of the options. */
@@ -257,8 +264,8 @@ public:
 
 private:
     juce::AudioParameterChoice& param;
-    juce::ParameterAttachment attachment;
     juce::String caption;
     int index = 0;
+    juce::ParameterAttachment attachment;
 };
 } // namespace justcomp::ui

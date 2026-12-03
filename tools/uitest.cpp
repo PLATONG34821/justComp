@@ -836,6 +836,58 @@ int main (int argc, char** argv)
                "Clipping warning (\"" + w.text + "\") and one-click fix turns on Soft Clip");
     }
 
+    // Concurrent off-thread setStateInformation + off-thread processor destruction while DispatchTimer ticks.
+    {
+        auto p1 = std::make_unique<justCompProcessor>();
+        auto p2 = std::make_unique<justCompProcessor>();
+        p1->prepareToPlay (48000.0, 512);
+        p2->prepareToPlay (48000.0, 512);
+        p1->selectFactoryPreset (1);
+        p2->selectFactoryPreset (2);
+        juce::MemoryBlock s1, s2;
+        p1->getStateInformation (s1);
+        p2->getStateInformation (s2);
+
+        std::thread tA ([&]
+        {
+            for (int i = 0; i < 10; ++i)
+                p1->setStateInformation (s1.getData(), (int) s1.getSize());
+        });
+        std::thread tB ([&]
+        {
+            for (int i = 0; i < 10; ++i)
+                p1->setStateInformation (s2.getData(), (int) s2.getSize());
+        });
+        tA.join();
+        tB.join();
+        pumpMs (100);
+        juce::AudioBuffer<float> buf (2, 512);
+        buf.clear();
+        juce::MidiBuffer midi;
+        p1->processBlock (buf, midi);
+        bool finite = true;
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 512; ++i)
+                finite = finite && std::isfinite (buf.getSample (c, i));
+
+        for (int iter = 0; iter < 5; ++iter)
+        {
+            auto offProc = std::make_unique<justCompProcessor>();
+            offProc->prepareToPlay (48000.0, 512);
+            pumpMs (35);
+            std::atomic<bool> killed{ false };
+            std::thread killer ([dead = std::move (offProc), &killed]() mutable
+            {
+                dead.reset();
+                killed.store (true, std::memory_order_release);
+            });
+            justtest::waitFor ([&] { return killed.load (std::memory_order_acquire); }, 5000);
+            killer.join();
+        }
+        pumpMs (60);
+        check (finite, "concurrent off-thread setStateInformation and DispatchTimer teardown survive cleanly");
+    }
+
     editor.reset();
     proc2.reset();
     proc.reset();

@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.28)
 
+if(APPLE)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
+    if(NOT CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build architecture on Apple")
+    endif()
+endif()
+
 set(JUSTCOMP_LANGUAGES C CXX)
 if(APPLE)
     list(APPEND JUSTCOMP_LANGUAGES OBJC OBJCXX)
@@ -46,9 +53,9 @@ if(APPLE)
 endif()
 
 juce_add_plugin(justComp
-    COMPANY_NAME "just"               # the family's name in DAWs, shared with justStem
+    COMPANY_NAME "just"               # the family's name in DAWs, shared across the just suite
     BUNDLE_ID "com.justcomp.justcomp"
-    PLUGIN_MANUFACTURER_CODE Cvtl     # justStem's manufacturer code: one company, one code
+    PLUGIN_MANUFACTURER_CODE Cvtl     # shared manufacturer code across the just family
     PLUGIN_CODE Jc01
     FORMATS ${JUSTCOMP_FORMATS}
     PRODUCT_NAME "justComp"
