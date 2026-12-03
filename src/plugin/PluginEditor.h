@@ -10,7 +10,7 @@
 #include <memory>
 #include <vector>
 
-/** The plug-in window (900 x 566). justStem's look (charcoal + glass sheen, ring gauge, caps labels,
+/** The plug-in window (900 x 566). Shared dark-glass visual language across the just suite (charcoal + glass sheen, ring gauge, caps labels,
     big light numbers, segmented bars, pill tabs) in a layout of its own:
       top bar   Preset name (menu) | "justComp" | Learn, Auto-Ride, Bypass
       hero      Gain-reduction ring (left) | IN / OUT readout + display that follows the page (right)
