@@ -28,11 +28,12 @@ add_library(justcomp_core STATIC
     src/core/Analyzer.cpp
     src/core/AiEngine.cpp)
 target_include_directories(justcomp_core PUBLIC src/core)
+target_include_directories(justcomp_core SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::juce_dsp,INTERFACE_INCLUDE_DIRECTORIES>")
+target_compile_definitions(justcomp_core PRIVATE "$<TARGET_PROPERTY:juce::juce_core,INTERFACE_COMPILE_DEFINITIONS>")
+target_link_libraries(justcomp_core INTERFACE juce::juce_dsp)
 if(JUSTCOMP_USE_SIMD_FIR)
     # Only the inline SIMD API is needed in the core. The plug-in already links the JUCE modules.
-    target_include_directories(justcomp_core SYSTEM PUBLIC "$<TARGET_PROPERTY:juce::juce_dsp,INTERFACE_INCLUDE_DIRECTORIES>")
-    target_compile_definitions(justcomp_core PUBLIC JUSTCOMP_SIMD_FIR_AVAILABLE=1 JUSTCOMP_USE_SIMD_FIR=1
-        "$<TARGET_PROPERTY:juce::juce_core,INTERFACE_COMPILE_DEFINITIONS>")
+    target_compile_definitions(justcomp_core PUBLIC JUSTCOMP_SIMD_FIR_AVAILABLE=1 JUSTCOMP_USE_SIMD_FIR=1)
 endif()
 if(MSVC)
     target_compile_options(justcomp_core PRIVATE /W4)
@@ -107,6 +108,7 @@ endif()
 # ---------------------------------------------------------------- developer tests
 add_executable(justcomp_selftest tools/selftest.cpp)
 target_link_libraries(justcomp_selftest PRIVATE justcomp_core)
+target_compile_definitions(justcomp_selftest PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justcomp_selftest PRIVATE -Wall -Wextra)
 endif()
@@ -141,12 +143,6 @@ target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_f
 target_compile_definitions(justcomp_features PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justcomp_features PRIVATE -Wall -Wextra)
-endif()
-
-if(JUSTCOMP_USE_SIMD_FIR)
-    # The DSP self-test also needs the JUCE core link symbols when it includes SIMD headers.
-    target_link_libraries(justcomp_selftest PRIVATE juce::juce_core)
-    target_compile_definitions(justcomp_selftest PRIVATE JUCE_USE_CURL=0)
 endif()
 
 juce_add_console_app(justcomp_uitest PRODUCT_NAME "justcomp_uitest" NEEDS_CURL TRUE)

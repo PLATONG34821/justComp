@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_dsp/juce_dsp.h>
+
 #include "Oversampler.h"
 
 #include <array>
@@ -414,7 +416,6 @@ private:
         std::array<DoubleSvf, kMaxScSections> scSec{};
         std::vector<float> lookDelay;
         std::vector<float> scLookDelay;
-        std::vector<float> dryAlign;
         TruePeakChannel tp{};
         Biquad kwFinalShelf{}, kwFinalHp{};
         Biquad kwInShelf{}, kwInHp{}, kwOutShelf{}, kwOutHp{};
@@ -432,7 +433,6 @@ private:
                 s.reset();
             std::fill (lookDelay.begin(), lookDelay.end(), 0.0f);
             std::fill (scLookDelay.begin(), scLookDelay.end(), 0.0f);
-            std::fill (dryAlign.begin(), dryAlign.end(), 0.0f);
             tp.reset();
             kwFinalShelf.reset();
             kwFinalHp.reset();
@@ -545,9 +545,7 @@ private:
 
     // 1x..16x oversampler (main audio path + dry phase/delay alignment); scOversampler upsamples external sidechain
     StereoOversampler oversampler, scOversampler, dryAlignOs;
-    std::vector<float> dryAlignL, dryAlignR;
-    int dryAlignMask = 0;
-    int dryAlignWrite = 0;
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryAlign, surroundDryAlign;
     int lastOsOrder = 0;
     bool lastMinPhaseOs = false;
     bool prevLookActive = false, prevScLookActive = false, prevDryDelayActive = false;
@@ -574,7 +572,6 @@ private:
     bool surLufsSeeded = false;
     float surRecentCompPeak = 0.1f;
     int surLookWritePos = 0;
-    int surDryAlignWrite = 0;
     double surScRate = -1.0;
     double surOutLufsPower = 1.0e-10;
 };

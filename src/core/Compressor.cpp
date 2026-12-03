@@ -95,10 +95,11 @@ void Compressor::prepare (double sampleRate, int maxChannels)
     scLookDelayR.assign ((std::size_t) maxLookSamples, 0.0f);
     lookDelayMask = maxLookSamples - 1;
 
-    const int maxDryAlign = nextPow2 ((int) std::ceil (kMaxLookaheadSec * sr) + 128);
-    dryAlignL.assign ((std::size_t) maxDryAlign, 0.0f);
-    dryAlignR.assign ((std::size_t) maxDryAlign, 0.0f);
-    dryAlignMask = maxDryAlign - 1;
+    const int maxDryAlign = (int) std::ceil (kMaxLookaheadSec * sr) + 128;
+    dryAlign.setMaximumDelayInSamples (maxDryAlign);
+    dryAlign.prepare ({ sr, 1, 2 });
+    surroundDryAlign.setMaximumDelayInSamples (maxDryAlign);
+    surroundDryAlign.prepare ({ sr, 1, static_cast<juce::uint32> (std::clamp (maxChannels, 1, kMaxSurroundCh)) });
 
     if (maxChannels > 2)
     {
@@ -108,7 +109,6 @@ void Compressor::prepare (double sampleRate, int maxChannels)
         {
             sc.lookDelay.assign ((std::size_t) maxLookSamples, 0.0f);
             sc.scLookDelay.assign ((std::size_t) maxLookSamples, 0.0f);
-            sc.dryAlign.assign ((std::size_t) maxDryAlign, 0.0f);
         }
         surOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
         surScOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
@@ -234,12 +234,10 @@ void Compressor::reset()
     std::fill (lookDelayR.begin(), lookDelayR.end(), 0.0f);
     std::fill (scLookDelayL.begin(), scLookDelayL.end(), 0.0f);
     std::fill (scLookDelayR.begin(), scLookDelayR.end(), 0.0f);
-    std::fill (dryAlignL.begin(), dryAlignL.end(), 0.0f);
-    std::fill (dryAlignR.begin(), dryAlignR.end(), 0.0f);
+    dryAlign.reset();
+    surroundDryAlign.reset();
     lookWritePos = 0;
-    dryAlignWrite = 0;
     surLookWritePos = 0;
-    surDryAlignWrite = 0;
     specControlCounter = 0;
     cachedSpecGr = { 0.0f, 0.0f };
     mastSideHpState = 0.0f;
@@ -1666,11 +1664,8 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
         std::fill (scLookDelayL.begin(), scLookDelayL.end(), 0.0f);
         std::fill (scLookDelayR.begin(), scLookDelayR.end(), 0.0f);
     }
-    if (dryDelayActive && !prevDryDelayActive)
-    {
-        std::fill (dryAlignL.begin(), dryAlignL.end(), 0.0f);
-        std::fill (dryAlignR.begin(), dryAlignR.end(), 0.0f);
-    }
+    if (dryDelayActive && !prevDryDelayActive) dryAlign.reset();
+    dryAlign.setDelay ((float) totalDryDelay);
     if (tpOn && !prevTpActive) tpLimiter.reset();
     if (extScOsActive && !prevExtScOsActive) scOversampler.reset();
     prevLookActive = lookActive;
@@ -1758,12 +1753,10 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
         float alignedRawL = rawInL, alignedRawR = rawInR;
         if (totalDryDelay > 0)
         {
-            dryAlignL[(std::size_t) dryAlignWrite] = rawInL;
-            dryAlignR[(std::size_t) dryAlignWrite] = rawInR;
-            const int rPos = (dryAlignWrite - totalDryDelay) & dryAlignMask;
-            alignedRawL = dryAlignL[(std::size_t) rPos];
-            alignedRawR = dryAlignR[(std::size_t) rPos];
-            dryAlignWrite = (dryAlignWrite + 1) & dryAlignMask;
+            dryAlign.pushSample (0, rawInL);
+            dryAlign.pushSample (1, rawInR);
+            alignedRawL = dryAlign.popSample (0);
+            alignedRawR = dryAlign.popSample (1);
         }
         float alignedDryL = alignedRawL * inGainLin;
         float alignedDryR = alignedRawR * inGainLin;
@@ -2002,9 +1995,8 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
     if (surScLookActive && !prevSurScLookActive)
         for (auto& sc : surround)
             std::fill (sc.scLookDelay.begin(), sc.scLookDelay.end(), 0.0f);
-    if (surDryDelayActive && !prevSurDryDelayActive)
-        for (auto& sc : surround)
-            std::fill (sc.dryAlign.begin(), sc.dryAlign.end(), 0.0f);
+    if (surDryDelayActive && !prevSurDryDelayActive) surroundDryAlign.reset();
+    surroundDryAlign.setDelay ((float) totalDryDelay);
     if (tpOn && !prevTpActive) tpLimiter.reset();
     if (surExtScOsActive && !prevSurExtScOsActive)
         for (auto& o : surScOs)
@@ -2245,8 +2237,8 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
             float alignedRaw = rawIn[ch];
             if (totalDryDelay > 0)
             {
-                sc.dryAlign[(std::size_t) surDryAlignWrite] = rawIn[ch];
-                alignedRaw = sc.dryAlign[(std::size_t) ((surDryAlignWrite - totalDryDelay) & dryAlignMask)];
+                surroundDryAlign.pushSample (ch, rawIn[ch]);
+                alignedRaw = surroundDryAlign.popSample (ch);
             }
             float alignedDry = alignedRaw * inGainLin;
             if (surDryOsNeeded)
@@ -2275,7 +2267,14 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
             if (ch == 0 && std::fabs (gVis) > std::fabs (maxGrL)) maxGrL = gVis;
             if (ch == 1 && std::fabs (gVis) > std::fabs (maxGrR)) maxGrR = gVis;
         }
-        if (totalDryDelay > 0) surDryAlignWrite = (surDryAlignWrite + 1) & dryAlignMask;
+
+        // Keep temporarily absent channels aligned with the current frame.
+        if (surDryDelayActive)
+            for (int ch = nCh; ch < (int) surround.size(); ++ch)
+            {
+                surroundDryAlign.pushSample (ch, 0.0f);
+                (void) surroundDryAlign.popSample (ch);
+            }
 
         // Closed-loop BS.1770 loudness matcher over the weighted channel sum (same servo as stereo).
         if (target.listen != ListenMode::Output)
