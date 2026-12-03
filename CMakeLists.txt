@@ -35,6 +35,12 @@ The unmodified Eigen source is available at @JUSTCOMP_EIGEN_SOURCE_URL@.
 See COPYING.MPL2 and the accompanying third-party notices.
 ]=] @ONLY)
 
+FetchContent_Declare(rtneural
+    URL https://codeload.github.com/jatinchowdhury18/RTNeural/tar.gz/95c3c0f987a6fe903e7eec71e797405dbed7caf7
+    URL_HASH SHA256=a602b67b6c33c4f8e7e703e9aec100c26761af017f66c023a01104eb055947e1
+    SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(rtneural)
+
 # ---------------------------------------------------------------- core: real-time DSP + analyzer + AI
 add_library(justcomp_core STATIC
     src/core/Compressor.cpp
@@ -42,8 +48,8 @@ add_library(justcomp_core STATIC
     src/core/Analyzer.cpp
     src/core/AiEngine.cpp)
 target_include_directories(justcomp_core PUBLIC src/core)
-target_include_directories(justcomp_core SYSTEM PRIVATE "${eigen_SOURCE_DIR}")
-target_compile_definitions(justcomp_core PRIVATE EIGEN_MPL2_ONLY)
+target_include_directories(justcomp_core SYSTEM PRIVATE "${eigen_SOURCE_DIR}" "${rtneural_SOURCE_DIR}")
+target_compile_definitions(justcomp_core PRIVATE EIGEN_MPL2_ONLY RTNEURAL_USE_EIGEN=1 RTNEURAL_DEFAULT_ALIGNMENT=16)
 target_include_directories(justcomp_core SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::juce_dsp,INTERFACE_INCLUDE_DIRECTORIES>")
 target_compile_definitions(justcomp_core PRIVATE "$<TARGET_PROPERTY:juce::juce_core,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(justcomp_core INTERFACE juce::juce_dsp)
@@ -119,6 +125,8 @@ foreach(format IN LISTS JUSTCOMP_FORMATS)
             "${eigen_SOURCE_DIR}/COPYING.MPL2" "${eigen_SOURCE_DIR}/COPYING.README"
             "${eigen_SOURCE_DIR}/COPYING.BSD" "${eigen_SOURCE_DIR}/COPYING.MINPACK"
             "${eigen_SOURCE_DIR}/COPYING.APACHE" "${license_dir}/Eigen/"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${rtneural_SOURCE_DIR}/LICENSE" "${license_dir}/RTNeural-LICENSE.txt"
         VERBATIM)
 endforeach()
 

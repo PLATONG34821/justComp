@@ -1,5 +1,6 @@
 #include "AiEngine.h"
 #include "DenseLayer.h"
+#include "SmartLearnRegressor.h"
 #include "ModelWeights.h"
 
 #include <algorithm>
@@ -12,7 +13,6 @@ namespace justcomp
 namespace
 {
 inline float silu (float x) { return x / (1.0f + std::exp (-x)); }
-inline float sigmoid (float x) { return 1.0f / (1.0f + std::exp (-x)); }
 inline float clampf (float v, float lo, float hi) { return std::max (lo, std::min (hi, v)); }
 
 std::array<float, model::kFeatDim> normalizeFeatures (const SignalFeatures& f)
@@ -194,35 +194,9 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, Source
     for (int c = 0; c < kNumProfiles; ++c)
         regIn[(std::size_t) ((int) SignalFeatures::kBaseDim + c)] = cond[(std::size_t) c];
 
-    std::array<float, model::kRegHidden1> h1{};
-    for (int o = 0; o < model::kRegHidden1; ++o)
-    {
-        float acc = model::kRegB1[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kRegIn;
-        for (int i = 0; i < model::kRegIn; ++i)
-            acc += model::kRegW1[row + (std::size_t) i] * regIn[(std::size_t) i];
-        h1[(std::size_t) o] = silu (acc);
-    }
-
-    std::array<float, model::kRegHidden2> h2{};
-    for (int o = 0; o < model::kRegHidden2; ++o)
-    {
-        float acc = model::kRegB2[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kRegHidden1;
-        for (int i = 0; i < model::kRegHidden1; ++i)
-            acc += model::kRegW2[row + (std::size_t) i] * h1[(std::size_t) i];
-        h2[(std::size_t) o] = silu (acc);
-    }
-
-    std::array<float, model::kRegOut> u{};
-    for (int o = 0; o < model::kRegOut; ++o)
-    {
-        float acc = model::kRegB3[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kRegHidden2;
-        for (int i = 0; i < model::kRegHidden2; ++i)
-            acc += model::kRegW3[row + (std::size_t) i] * h2[(std::size_t) i];
-        u[(std::size_t) o] = sigmoid (acc);
-    }
+    // RTNeural layers reuse their output buffers. Keep them local to each calling thread.
+    thread_local SmartLearnRegressor regressor;
+    const auto u = regressor.predict (regIn);
 
     // Denormalize 14 Regressor MLP outputs (matching scripts/train_model.py) into intensity-invariant baseParams:
     auto& bp = pred.baseParams;
