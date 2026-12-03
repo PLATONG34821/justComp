@@ -23,7 +23,11 @@ public:
     static constexpr int kTaps = 4 * kPairs - 1;
     static constexpr int kLatencySamples = 2 * kPairs - 1;
 
-    HalfbandStage2x() { initCoeffs(); reset(); }
+    HalfbandStage2x()
+    {
+        initCoeffs();
+        reset();
+    }
 
     void reset()
     {
@@ -116,10 +120,10 @@ private:
         }
     }
 
-    std::array<float, kPairs> coeffs {};
-    std::array<float, kPairs> coeffs2x {};
-    std::array<float, kUpLen> upHist {};
-    std::array<float, kDownLen> downHist {};
+    std::array<float, kPairs> coeffs{};
+    std::array<float, kPairs> coeffs2x{};
+    std::array<float, kUpLen> upHist{};
+    std::array<float, kDownLen> downHist{};
     int upPos = 0, downPos = 0;
 };
 
@@ -132,8 +136,10 @@ public:
 
     void reset()
     {
-        upS0.fill (0.0f); upS1.fill (0.0f);
-        dnS0.fill (0.0f); dnS1.fill (0.0f);
+        upS0.fill (0.0f);
+        upS1.fill (0.0f);
+        dnS0.fill (0.0f);
+        dnS1.fill (0.0f);
     }
 
     void upsample (float x, float& out0, float& out1)
@@ -142,18 +148,11 @@ public:
         out1 = runBranch (x, a1, upS1);
     }
 
-    float downsample (float in0, float in1)
-    {
-        return 0.5f * (runBranch (in0, a1, dnS1) + runBranch (in1, a0, dnS0));
-    }
+    float downsample (float in0, float in1) { return 0.5f * (runBranch (in0, a1, dnS1) + runBranch (in1, a0, dnS0)); }
 
 private:
-    static constexpr std::array<float, kCells> a0 {
-        0.03668150f, 0.27463176f, 0.56109870f, 0.76974183f
-    };
-    static constexpr std::array<float, kCells> a1 {
-        0.13654762f, 0.42313862f, 0.67754005f, 0.88955181f
-    };
+    static constexpr std::array<float, kCells> a0{ 0.03668150f, 0.27463176f, 0.56109870f, 0.76974183f };
+    static constexpr std::array<float, kCells> a1{ 0.13654762f, 0.42313862f, 0.67754005f, 0.88955181f };
 
     static float runBranch (float x, const std::array<float, kCells>& a, std::array<float, kCells>& s)
     {
@@ -166,7 +165,7 @@ private:
         return x;
     }
 
-    std::array<float, kCells> upS0 {}, upS1 {}, dnS0 {}, dnS1 {};
+    std::array<float, kCells> upS0{}, upS1{}, dnS0{}, dnS1{};
 };
 
 /** Stereo 1x / 2x / 4x / 8x / 16x oversampler supporting both Linear-Phase FIR (exact integer PDC latency,
@@ -194,10 +193,9 @@ public:
     /** Exact base-rate integer latency for order 0 (1x) .. 4 (16x); Minimum-Phase mode has 0-sample latency. */
     static int latencySamples (int order, bool minPhase = false)
     {
-        if (minPhase || order <= 0)
-            return 0;
+        if (minPhase || order <= 0) return 0;
         // Stage 1 roundtrip + later 31-tap stages (15 samples at 2x/4x/8x, each padded by one sample -> 8, 4, 2).
-        static constexpr int later[kMaxOrder + 1] { 0, 0, 8, 12, 14 };
+        static constexpr int later[kMaxOrder + 1]{ 0, 0, 8, 12, 14 };
         return FirstStage::kLatencySamples + later[order > kMaxOrder ? kMaxOrder : order];
     }
 
@@ -239,10 +237,10 @@ public:
             for (int i = 0; i < n; ++i)
             {
                 next[i] = minPhase ? minStages[s][ch].downsample (cur[2 * i], cur[2 * i + 1])
-                        : s == 0   ? first[ch].downsample (cur[2 * i], cur[2 * i + 1])
+                          : s == 0 ? first[ch].downsample (cur[2 * i], cur[2 * i + 1])
                                    : rest[s - 1][ch].downsample (cur[2 * i], cur[2 * i + 1]);
             }
-            if (! minPhase && s > 0)
+            if (!minPhase && s > 0)
             {
                 const float last = next[n - 1];
                 for (int i = n - 1; i > 0; --i)
@@ -260,6 +258,6 @@ private:
     FirstStage first[2];
     HalfbandStage2x<8> rest[kMaxOrder - 1][2];
     MinPhaseHalfbandStage2x minStages[kMaxOrder][2];
-    float align[kMaxOrder][2] {};
+    float align[kMaxOrder][2]{};
 };
 } // namespace justcomp

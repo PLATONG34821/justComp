@@ -28,19 +28,19 @@
 #include "../src/core/Analyzer.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
-#include <mutex>
-#include <thread>
-#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -58,9 +58,9 @@ struct Stereo
 bool readWav (const fs::path& path, Stereo& out)
 {
     std::ifstream in (path, std::ios::binary);
-    if (! in) return false;
+    if (!in) return false;
     char riff[12];
-    if (! in.read (riff, 12) || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
+    if (!in.read (riff, 12) || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
         return false;
 
     std::uint16_t format = 0, channels = 0, bits = 0;
@@ -69,8 +69,7 @@ bool readWav (const fs::path& path, Stereo& out)
     {
         char id[4];
         std::uint32_t size = 0;
-        if (! in.read (id, 4) || ! in.read (reinterpret_cast<char*> (&size), 4))
-            return false;
+        if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&size), 4)) return false;
         if (std::memcmp (id, "fmt ", 4) == 0)
         {
             std::vector<char> fmt (size);
@@ -84,8 +83,7 @@ bool readWav (const fs::path& path, Stereo& out)
         }
         else if (std::memcmp (id, "data", 4) == 0)
         {
-            if (channels < 1 || channels > 2 || rate == 0 || ! (format == 1 || format == 3))
-                return false;
+            if (channels < 1 || channels > 2 || rate == 0 || !(format == 1 || format == 3)) return false;
             const int bytesPer = bits / 8;
             const std::size_t frames = size / (std::size_t) (bytesPer * channels);
             std::vector<unsigned char> raw (size);
@@ -93,12 +91,32 @@ bool readWav (const fs::path& path, Stereo& out)
             out.sampleRate = rate;
             out.left.resize (frames);
             out.right.resize (frames);
-            auto sample = [&] (std::size_t idx) -> float {
+            auto sample = [&] (std::size_t idx) -> float
+            {
                 const unsigned char* p = raw.data() + idx * (std::size_t) bytesPer;
-                if (format == 3 && bits == 32) { float f; std::memcpy (&f, p, 4); return f; }
-                if (bits == 16) { std::int16_t v; std::memcpy (&v, p, 2); return (float) v / 32768.0f; }
-                if (bits == 24) { std::int32_t v = (p[0] << 8) | (p[1] << 16) | (p[2] << 24); return (float) (v >> 8) / 8388608.0f; }
-                if (bits == 32) { std::int32_t v; std::memcpy (&v, p, 4); return (float) ((double) v / 2147483648.0); }
+                if (format == 3 && bits == 32)
+                {
+                    float f;
+                    std::memcpy (&f, p, 4);
+                    return f;
+                }
+                if (bits == 16)
+                {
+                    std::int16_t v;
+                    std::memcpy (&v, p, 2);
+                    return (float) v / 32768.0f;
+                }
+                if (bits == 24)
+                {
+                    std::int32_t v = (p[0] << 8) | (p[1] << 16) | (p[2] << 24);
+                    return (float) (v >> 8) / 8388608.0f;
+                }
+                if (bits == 32)
+                {
+                    std::int32_t v;
+                    std::memcpy (&v, p, 4);
+                    return (float) ((double) v / 2147483648.0);
+                }
                 return 0.0f;
             };
             for (std::size_t f = 0; f < frames; ++f)
@@ -138,7 +156,8 @@ std::vector<std::string> windowRows (const Stereo& audio, const std::string& pre
                 {
                     std::ostringstream line;
                     line << prefix << ',' << windowFrames / 100;
-                    for (float v : f.toVector()) line << ',' << v;
+                    for (float v : f.toVector())
+                        line << ',' << v;
                     these.push_back (line.str());
                 }
                 fa.resetLearn();
@@ -155,19 +174,26 @@ int extract (const fs::path& root, const fs::path& outCsv, bool otherOnly = fals
 {
     std::ofstream out (outCsv);
     out << "split,song,stem,label,window_s";
-    for (std::size_t i = 0; i < SignalFeatures::kDim; ++i) out << ",f" << i;
+    for (std::size_t i = 0; i < SignalFeatures::kDim; ++i)
+        out << ",f" << i;
     out << "\n";
 
     // "other" (guitars, keys, synths, strings... mixed together, no single label) is only used as a check: label -1.
-    const std::vector<std::pair<const char*, int>> stems = otherOnly
-        ? std::vector<std::pair<const char*, int>> { { "other", -1 } }
-        : std::vector<std::pair<const char*, int>> { { "vocals", 0 }, { "drums", 1 }, { "bass", 2 }, { "mixture", 3 } };
+    const std::vector<std::pair<const char*, int>> stems =
+        otherOnly ? std::vector<std::pair<const char*, int>>{ { "other", -1 } }
+                  : std::vector<std::pair<const char*, int>>{
+                        { "vocals", 0 }, { "drums", 1 }, { "bass", 2 }, { "mixture", 3 }
+                    };
     int rows = 0;
 
     for (const char* split : { "train", "test" })
     {
         const auto dir = root / split;
-        if (! fs::is_directory (dir)) { std::fprintf (stderr, "missing %s\n", dir.string().c_str()); return 1; }
+        if (!fs::is_directory (dir))
+        {
+            std::fprintf (stderr, "missing %s\n", dir.string().c_str());
+            return 1;
+        }
         std::vector<fs::path> songs;
         for (const auto& e : fs::directory_iterator (dir))
             if (e.is_directory()) songs.push_back (e.path());
@@ -178,7 +204,7 @@ int extract (const fs::path& root, const fs::path& outCsv, bool otherOnly = fals
             for (auto [stem, label] : stems)
             {
                 Stereo audio;
-                if (! readWav (song / (std::string (stem) + ".wav"), audio))
+                if (!readWav (song / (std::string (stem) + ".wav"), audio))
                 {
                     std::fprintf (stderr, "skip %s/%s.wav\n", song.filename().string().c_str(), stem);
                     continue;
@@ -204,8 +230,8 @@ int eval (const fs::path& csv, const std::string& wantSplit)
     std::ifstream in (csv);
     std::string line;
     std::getline (in, line); // header
-    int confusion[kNumProfiles][kNumProfiles] {};
-    std::array<int, kNumProfiles> unlabelled {}; // predictions for label -1 rows (MUSDB "other")
+    int confusion[kNumProfiles][kNumProfiles]{};
+    std::array<int, kNumProfiles> unlabelled{}; // predictions for label -1 rows (MUSDB "other")
     int unlabelledTotal = 0;
     std::map<int, std::array<int, 2>> byWindow; // window_s -> {correct, total}
     int total = 0, correct = 0;
@@ -219,44 +245,62 @@ int eval (const fs::path& csv, const std::string& wantSplit)
         std::stringstream rest (line.substr (q2 + 2));
         std::string tok;
         std::getline (rest, tok, ','); // stem
-        std::getline (rest, tok, ','); const int label = std::stoi (tok);
-        std::getline (rest, tok, ','); const int windowS = std::stoi (tok);
-        std::array<float, SignalFeatures::kDim> v {};
-        for (auto& x : v) { std::getline (rest, tok, ','); x = std::stof (tok); }
+        std::getline (rest, tok, ',');
+        const int label = std::stoi (tok);
+        std::getline (rest, tok, ',');
+        const int windowS = std::stoi (tok);
+        std::array<float, SignalFeatures::kDim> v{};
+        for (auto& x : v)
+        {
+            std::getline (rest, tok, ',');
+            x = std::stof (tok);
+        }
 
         const auto f = SignalFeatures::fromVector (v);
 
-        SourceProfile top {};
+        SourceProfile top{};
         float conf = 0.0f;
         AiEngine::classify (f, top, conf);
         const int pred = (int) top - 1;
-        if (label < 0) { ++unlabelled[(std::size_t) pred]; ++unlabelledTotal; continue; }
+        if (label < 0)
+        {
+            ++unlabelled[(std::size_t) pred];
+            ++unlabelledTotal;
+            continue;
+        }
         ++confusion[label][pred];
         ++total;
         auto& w = byWindow[windowS];
         ++w[1];
-        if (pred == label) { ++correct; ++w[0]; }
+        if (pred == label)
+        {
+            ++correct;
+            ++w[0];
+        }
     }
 
-    const char* names[kNumProfiles] { "Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns",
-                                      "Organ", "Pad", "Wind" };
+    const char* names[kNumProfiles]{ "Vocal", "Drums",   "Bass",  "Bus",   "Guitar", "Keys",
+                                     "Synth", "Strings", "Horns", "Organ", "Pad",    "Wind" };
     if (unlabelledTotal > 0)
     {
         std::printf ("unlabelled rows ('%s'): %d, predicted as:\n", wantSplit.c_str(), unlabelledTotal);
         for (int c = 0; c < kNumProfiles; ++c)
             std::printf ("  %-8s %5.1f%%\n", names[c], 100.0 * unlabelled[(std::size_t) c] / unlabelledTotal);
     }
-    if (total == 0) return unlabelledTotal > 0 ? 0 : (std::fprintf (stderr, "no rows for split '%s'\n", wantSplit.c_str()), 1);
+    if (total == 0)
+        return unlabelledTotal > 0 ? 0 : (std::fprintf (stderr, "no rows for split '%s'\n", wantSplit.c_str()), 1);
     std::printf ("accuracy on '%s': %.1f%% (%d / %d)\n", wantSplit.c_str(), 100.0 * correct / total, correct, total);
     for (auto& [w, c] : byWindow)
         std::printf ("  %2d s windows: %.1f%% (%d / %d)\n", w, 100.0 * c[0] / c[1], c[0], c[1]);
     std::printf ("confusion (rows = truth, cols = predicted):\n         ");
-    for (auto* n : names) std::printf ("%8s", n);
+    for (auto* n : names)
+        std::printf ("%8s", n);
     std::printf ("\n");
     for (int r = 0; r < kNumProfiles; ++r)
     {
         std::printf ("  %-7s", names[r]);
-        for (int c = 0; c < kNumProfiles; ++c) std::printf ("%8d", confusion[r][c]);
+        for (int c = 0; c < kNumProfiles; ++c)
+            std::printf ("%8d", confusion[r][c]);
         std::printf ("\n");
     }
     return 0;
@@ -273,14 +317,16 @@ struct RideStem
     CompParams untestedBase; // the same before that test (threshold from the level estimate only)
     float target = 0.0f;     // GR on loud parts Smart Learn aimed for
     SignalFeatures learned;
-    std::vector<std::pair<std::size_t, std::array<SignalFeatures, 2>>> ticks; // block index it applies from, {400 ms, 2.5 s}
-    std::array<std::vector<float>, 5> rawDiffs; // calibration: sharpness, density, decay, sub, crest vs learned baseline
+    std::vector<std::pair<std::size_t, std::array<SignalFeatures, 2>>>
+        ticks; // block index it applies from, {400 ms, 2.5 s}
+    std::array<std::vector<float>, 5>
+        rawDiffs; // calibration: sharpness, density, decay, sub, crest vs learned baseline
 };
 
 // Same 90 s excerpt for both passes: starts 30 s in so intros don't dominate.
 bool readExcerpt (const fs::path& file, Stereo& a)
 {
-    if (! readWav (file, a)) return false;
+    if (!readWav (file, a)) return false;
     const std::size_t start = (std::size_t) (30.0 * a.sampleRate), len = (std::size_t) (90.0 * a.sampleRate);
     if (a.left.size() < start + len / 2) return false;
     const std::size_t end = std::min (a.left.size(), start + len);
@@ -293,14 +339,14 @@ bool readExcerpt (const fs::path& file, Stereo& a)
 bool prepareStem (RideStem& st)
 {
     Stereo a;
-    if (! readExcerpt (st.file, a)) return false;
+    if (!readExcerpt (st.file, a)) return false;
     FeatureAnalyzer learn;
     learn.prepare (a.sampleRate);
     for (std::size_t pos = 0; pos < a.left.size() && learn.activeLearnFrames() < 1500; pos += kBlock)
         learn.pushSamples (a.left.data() + pos, a.right.data() + pos, std::min (kBlock, a.left.size() - pos));
     if (learn.activeLearnFrames() < 1000) return false; // mostly silent stem (e.g. no vocals here)
     const auto feat = learn.computeLearnFeatures();
-    if (! feat.valid) return false;
+    if (!feat.valid) return false;
     auto pred = AiEngine::predictSmartLearn (feat, SourceProfile::Auto, 1.0f, false, false);
     const std::size_t learnLen = std::min (a.left.size(), (std::size_t) (15.0 * a.sampleRate));
     AiEngine::refineOnAudio (pred, 1.0f, false, a.left.data(), a.right.data(), learnLen, a.sampleRate);
@@ -310,7 +356,7 @@ bool prepareStem (RideStem& st)
     untested.thresholdTrimDb = 0.0f;
     st.untestedBase = AiEngine::applyIntensity (untested, 1.0f, false);
     st.learned = pred.learnedFeatures;
-    if (! st.learned.valid) return false;
+    if (!st.learned.valid) return false;
 
     FeatureAnalyzer fa;
     fa.prepare (a.sampleRate);
@@ -334,15 +380,21 @@ bool prepareStem (RideStem& st)
     return true;
 }
 
-struct RideScore { float sectionGrSpread = 0, outputSpread = 0; bool ok = false; };
+struct RideScore
+{
+    float sectionGrSpread = 0, outputSpread = 0;
+    bool ok = false;
+};
 
 float stddev (const std::vector<float>& v)
 {
     if (v.size() < 2) return 0.0f;
     double m = 0, q = 0;
-    for (float x : v) m += x;
+    for (float x : v)
+        m += x;
     m /= (double) v.size();
-    for (float x : v) q += (x - m) * (x - m);
+    for (float x : v)
+        q += (x - m) * (x - m);
     return (float) std::sqrt (q / (double) v.size());
 }
 
@@ -362,28 +414,33 @@ RideScore scoreStem (const RideStem& st, const Stereo& a, const model::RideCoeff
     comp.setParams (st.base, true);
     AiEngine ai;
     if (coeffs) ai.setRideCoeffs (*coeffs);
-    AutoRideOffsets ride {};
+    AutoRideOffsets ride{};
     std::size_t t = 0;
-    std::array<float, kBlock> l {}, r {};
+    std::array<float, kBlock> l{}, r{};
     std::vector<float> gr, inDb, outDb;
     for (std::size_t b = 0, pos = 0; pos + kBlock <= a.left.size(); ++b, pos += kBlock)
     {
         for (; t < st.ticks.size() && st.ticks[t].first <= b; ++t)
-            if (coeffs) ride = ai.updateAutoRide (st.ticks[t].second[0], st.ticks[t].second[1], st.base, 1.0f, false, &st.learned);
+            if (coeffs)
+                ride =
+                    ai.updateAutoRide (st.ticks[t].second[0], st.ticks[t].second[1], st.base, 1.0f, false, &st.learned);
         comp.setParams (coeffs ? AiEngine::combineWithRide (st.base, ride) : st.base, false);
         std::copy_n (a.left.data() + pos, kBlock, l.data());
         std::copy_n (a.right.data() + pos, kBlock, r.data());
         double ein = 0, eout = 0;
-        for (std::size_t i = 0; i < kBlock; ++i) ein += 0.5 * (l[i] * l[i] + r[i] * r[i]);
+        for (std::size_t i = 0; i < kBlock; ++i)
+            ein += 0.5 * (l[i] * l[i] + r[i] * r[i]);
         const auto m = comp.process (l.data(), r.data(), kBlock);
-        for (std::size_t i = 0; i < kBlock; ++i) eout += 0.5 * (l[i] * l[i] + r[i] * r[i]);
+        for (std::size_t i = 0; i < kBlock; ++i)
+            eout += 0.5 * (l[i] * l[i] + r[i] * r[i]);
         gr.push_back (m.gainReductionDb);
         inDb.push_back ((float) (10.0 * std::log10 (ein / kBlock + 1e-12)));
         outDb.push_back ((float) (10.0 * std::log10 (eout / kBlock + 1e-12)));
     }
 
     // (a) compression amount per 3 s section, (b) output level per 400 ms; active audio only, after a 2.5 s warm-up.
-    auto windows = [&] (double seconds, auto&& emit) {
+    auto windows = [&] (double seconds, auto&& emit)
+    {
         const std::size_t w = std::max<std::size_t> (1, (std::size_t) (seconds * a.sampleRate / kBlock));
         const std::size_t warm = (std::size_t) (2.5 * a.sampleRate / kBlock);
         for (std::size_t s = warm; s + w <= gr.size(); s += w)
@@ -391,8 +448,14 @@ RideScore scoreStem (const RideStem& st, const Stereo& a, const model::RideCoeff
             double g = 0, eo = 0;
             std::size_t active = 0;
             for (std::size_t i = s; i < s + w; ++i)
-                if (inDb[i] > -45.0f) { ++active; g += gr[i]; eo += std::pow (10.0, outDb[i] / 10.0); }
-            if (active * 2 >= w) emit ((float) (g / (double) active), (float) (10.0 * std::log10 (eo / (double) active)));
+                if (inDb[i] > -45.0f)
+                {
+                    ++active;
+                    g += gr[i];
+                    eo += std::pow (10.0, outDb[i] / 10.0);
+                }
+            if (active * 2 >= w)
+                emit ((float) (g / (double) active), (float) (10.0 * std::log10 (eo / (double) active)));
         }
     };
     std::vector<float> sectionGr, outLevel;
@@ -425,40 +488,61 @@ std::vector<RideStem> listStems (const fs::path& root, const char* split)
 template <typename Fn>
 void parallelFor (std::size_t n, Fn&& fn)
 {
-    std::atomic<std::size_t> next { 0 };
+    std::atomic<std::size_t> next{ 0 };
     std::vector<std::thread> pool;
     for (unsigned k = 0; k < std::max (1u, std::thread::hardware_concurrency()); ++k)
-        pool.emplace_back ([&] { for (std::size_t i; (i = next++) < n;) fn (i); });
-    for (auto& th : pool) th.join();
+        pool.emplace_back (
+            [&]
+            {
+                for (std::size_t i; (i = next++) < n;)
+                    fn (i);
+            });
+    for (auto& th : pool)
+        th.join();
 }
 
 // Relative loss over stems: mean of (spread / spread with Auto-Ride off) for both measures. Off = 1.0, lower is better.
-struct Totals { double gr = 0, out = 0; int n = 0; };
+struct Totals
+{
+    double gr = 0, out = 0;
+    int n = 0;
+};
 
 std::vector<Totals> scoreConfigs (const std::vector<RideStem>& stems, const std::vector<model::RideCoeffs>& configs,
                                   std::vector<Totals>* absolute = nullptr)
 {
     std::vector<Totals> rel (configs.size()), abs (configs.size() + 1);
     std::mutex mx;
-    std::atomic<int> done { 0 };
-    parallelFor (stems.size(), [&] (std::size_t i) {
-        Stereo a;
-        if (! readExcerpt (stems[i].file, a)) return;
-        const auto off = scoreStem (stems[i], a, nullptr);
-        if (! off.ok || off.sectionGrSpread < 0.05f || off.outputSpread < 0.5f) return;
-        std::vector<RideScore> s;
-        for (const auto& c : configs) s.push_back (scoreStem (stems[i], a, &c));
-        const std::lock_guard<std::mutex> lk (mx);
-        for (std::size_t c = 0; c < configs.size(); ++c)
-        {
-            rel[c].gr += s[c].sectionGrSpread / off.sectionGrSpread;
-            rel[c].out += s[c].outputSpread / off.outputSpread;
-            ++rel[c].n;
-            abs[c + 1].gr += s[c].sectionGrSpread; abs[c + 1].out += s[c].outputSpread; ++abs[c + 1].n;
-        }
-        abs[0].gr += off.sectionGrSpread; abs[0].out += off.outputSpread; ++abs[0].n;
-        if (++done % 40 == 0) { std::printf ("  %d stems scored\n", done.load()); std::fflush (stdout); }
-    });
+    std::atomic<int> done{ 0 };
+    parallelFor (stems.size(),
+                 [&] (std::size_t i)
+                 {
+                     Stereo a;
+                     if (!readExcerpt (stems[i].file, a)) return;
+                     const auto off = scoreStem (stems[i], a, nullptr);
+                     if (!off.ok || off.sectionGrSpread < 0.05f || off.outputSpread < 0.5f) return;
+                     std::vector<RideScore> s;
+                     for (const auto& c : configs)
+                         s.push_back (scoreStem (stems[i], a, &c));
+                     const std::lock_guard<std::mutex> lk (mx);
+                     for (std::size_t c = 0; c < configs.size(); ++c)
+                     {
+                         rel[c].gr += s[c].sectionGrSpread / off.sectionGrSpread;
+                         rel[c].out += s[c].outputSpread / off.outputSpread;
+                         ++rel[c].n;
+                         abs[c + 1].gr += s[c].sectionGrSpread;
+                         abs[c + 1].out += s[c].outputSpread;
+                         ++abs[c + 1].n;
+                     }
+                     abs[0].gr += off.sectionGrSpread;
+                     abs[0].out += off.outputSpread;
+                     ++abs[0].n;
+                     if (++done % 40 == 0)
+                     {
+                         std::printf ("  %d stems scored\n", done.load());
+                         std::fflush (stdout);
+                     }
+                 });
     if (absolute) *absolute = abs;
     return rel;
 }
@@ -472,17 +556,21 @@ int learnCheck (const fs::path& root)
     {
         auto stems = listStems (root, split);
         std::vector<std::array<float, 3>> res (stems.size(), { -1.0f, 0.0f, 0.0f });
-        parallelFor (stems.size(), [&] (std::size_t i) {
-            if (! prepareStem (stems[i])) return;
-            Stereo a;
-            if (! readExcerpt (stems[i].file, a)) return;
-            const auto skip = (std::size_t) (15.0 * a.sampleRate);
-            if (a.left.size() < skip + (std::size_t) (20.0 * a.sampleRate)) return;
-            const std::size_t n = a.left.size() - skip;
-            res[i] = { stems[i].target,
-                       AiEngine::measureGrDb (stems[i].untestedBase, a.left.data() + skip, a.right.data() + skip, n, a.sampleRate),
-                       AiEngine::measureGrDb (stems[i].base, a.left.data() + skip, a.right.data() + skip, n, a.sampleRate) };
-        });
+        parallelFor (stems.size(),
+                     [&] (std::size_t i)
+                     {
+                         if (!prepareStem (stems[i])) return;
+                         Stereo a;
+                         if (!readExcerpt (stems[i].file, a)) return;
+                         const auto skip = (std::size_t) (15.0 * a.sampleRate);
+                         if (a.left.size() < skip + (std::size_t) (20.0 * a.sampleRate)) return;
+                         const std::size_t n = a.left.size() - skip;
+                         res[i] = { stems[i].target,
+                                    AiEngine::measureGrDb (stems[i].untestedBase, a.left.data() + skip,
+                                                           a.right.data() + skip, n, a.sampleRate),
+                                    AiEngine::measureGrDb (stems[i].base, a.left.data() + skip, a.right.data() + skip,
+                                                           n, a.sampleRate) };
+                     });
         double errBefore = 0, errAfter = 0;
         int count = 0, closeBefore = 0, closeAfter = 0;
         for (const auto& r : res)
@@ -498,7 +586,8 @@ int learnCheck (const fs::path& root)
         std::printf ("%s (%d stems), rest of the song after the 15 s Learn heard:\n"
                      "  level estimate only:  off target by %.2f dB on average, within 1 dB on %.0f%% of stems\n"
                      "  tested on the audio:  off target by %.2f dB on average, within 1 dB on %.0f%% of stems\n",
-                     split, count, errBefore / count, 100.0 * closeBefore / count, errAfter / count, 100.0 * closeAfter / count);
+                     split, count, errBefore / count, 100.0 * closeBefore / count, errAfter / count,
+                     100.0 * closeAfter / count);
     }
     return 0;
 }
@@ -506,7 +595,8 @@ int learnCheck (const fs::path& root)
 int rideTrain (const fs::path& root, const fs::path& header)
 {
     std::setvbuf (stdout, nullptr, _IOLBF, 0);
-    auto prepare = [&] (const char* split) {
+    auto prepare = [&] (const char* split)
+    {
         auto stems = listStems (root, split);
         std::vector<char> ok (stems.size(), 0);
         parallelFor (stems.size(), [&] (std::size_t i) { ok[i] = prepareStem (stems[i]); });
@@ -524,18 +614,20 @@ int rideTrain (const fs::path& root, const fs::path& header)
         std::array<std::vector<float>, 5> all;
         for (const auto& st : train)
             for (int k = 0; k < 5; ++k)
-                for (float v : st.rawDiffs[(std::size_t) k]) all[(std::size_t) k].push_back (std::fabs (v));
-        float* norms[] { &base.sharpNorm, &base.transNorm, &base.decayNorm, &base.subNorm, &base.crestNorm };
+                for (float v : st.rawDiffs[(std::size_t) k])
+                    all[(std::size_t) k].push_back (std::fabs (v));
+        float* norms[]{ &base.sharpNorm, &base.transNorm, &base.decayNorm, &base.subNorm, &base.crestNorm };
         for (int k = 0; k < 5; ++k)
             *norms[k] = std::max (1.0e-3f, percentile (all[(std::size_t) k], 0.95f));
-        std::printf ("calibrated: sharp %.3f  density %.3f  decay %.3f  sub %.4f  crest %.2f  (current: %.3f %.3f %.3f %.4f %.2f)\n",
+        std::printf ("calibrated: sharp %.3f  density %.3f  decay %.3f  sub %.4f  crest %.2f  (current: %.3f %.3f %.3f "
+                     "%.4f %.2f)\n",
                      base.sharpNorm, base.transNorm, base.decayNorm, base.subNorm, base.crestNorm,
                      model::kRide.sharpNorm, model::kRide.transNorm, model::kRide.decayNorm, model::kRide.subNorm,
                      model::kRide.crestNorm);
     }
 
     // 2. Grid-search the threshold rider on the train songs.
-    std::vector<model::RideCoeffs> grid { model::kRide };
+    std::vector<model::RideCoeffs> grid{ model::kRide };
     // Round 2 (round 1 searched drift 0..1, burst -0.1..0.5, smooth 0.6..0.88 and picked 0.42 / -0.1 / 0.88):
     // widen past the edges round 1 hit and add the ratio rider.
     for (float d : { 0.3f, 0.42f, 0.55f })
@@ -544,7 +636,10 @@ int rideTrain (const fs::path& root, const fs::path& header)
                 for (float rg : { 0.0f, 0.15f, 0.3f })
                 {
                     auto c = base;
-                    c.driftGain = d; c.burstGain = bu; c.smooth = sm; c.ratioGain = rg;
+                    c.driftGain = d;
+                    c.burstGain = bu;
+                    c.smooth = sm;
+                    c.ratioGain = rg;
                     grid.push_back (c);
                 }
     std::printf ("scoring %zu settings on train...\n", grid.size());
@@ -553,7 +648,8 @@ int rideTrain (const fs::path& root, const fs::path& header)
     for (std::size_t c = 1; c < grid.size(); ++c)
         if (loss (rel[c]) < loss (rel[best])) best = c;
     const auto& b = grid[best];
-    std::printf ("train loss (1.00 = Auto-Ride off): current %.3f, best %.3f (drift %.2f, burst %.2f, smooth %.2f, ratio %.2f)\n",
+    std::printf ("train loss (1.00 = Auto-Ride off): current %.3f, best %.3f (drift %.2f, burst %.2f, smooth %.2f, "
+                 "ratio %.2f)\n",
                  loss (rel[0]), loss (rel[best]), b.driftGain, b.burstGain, b.smooth, b.ratioGain);
 
     // 3. Held-out check on the test songs.
@@ -561,10 +657,11 @@ int rideTrain (const fs::path& root, const fs::path& header)
     std::vector<Totals> abs;
     const auto relTest = scoreConfigs (test, { model::kRide, b }, &abs);
     std::printf ("test songs (%d stems):            section GR spread   output spread   loss\n", abs[0].n);
-    const char* names[] { "Auto-Ride off", "current", "trained" };
+    const char* names[]{ "Auto-Ride off", "current", "trained" };
     for (int c = 0; c < 3; ++c)
         std::printf ("  %-14s                 %5.2f dB          %5.2f dB      %.3f\n", names[c],
-                     abs[(std::size_t) c].gr / abs[(std::size_t) c].n, abs[(std::size_t) c].out / abs[(std::size_t) c].n,
+                     abs[(std::size_t) c].gr / abs[(std::size_t) c].n,
+                     abs[(std::size_t) c].out / abs[(std::size_t) c].n,
                      c == 0 ? 1.0 : loss (relTest[(std::size_t) c - 1]));
 
     std::ofstream h (header);
@@ -579,10 +676,11 @@ int rideTrain (const fs::path& root, const fs::path& header)
       << "    float transNorm;  // onset-density difference that counts as \"much more transient\"\n"
       << "    float decayNorm;  // decay-rate difference that counts as \"much more sustained\"\n"
       << "    float subNorm;    // sub-energy-ratio difference that counts as \"much more sustained\"\n"
-      << "    float ratioGain;  // ratio rises by this fraction when a passage is \"much more dynamic\" (crest) than the baseline\n"
+      << "    float ratioGain;  // ratio rises by this fraction when a passage is \"much more dynamic\" (crest) than "
+         "the baseline\n"
       << "    float crestNorm;  // crest-factor difference (dB) that counts as \"much more dynamic\"\n"
-      << "};\n\ninline constexpr RideCoeffs kRide { " << b.driftGain << "f, " << b.burstGain << "f, " << b.smooth << "f, "
-      << b.sharpNorm << "f, " << b.transNorm << "f, " << b.decayNorm << "f, " << b.subNorm << "f, "
+      << "};\n\ninline constexpr RideCoeffs kRide { " << b.driftGain << "f, " << b.burstGain << "f, " << b.smooth
+      << "f, " << b.sharpNorm << "f, " << b.transNorm << "f, " << b.decayNorm << "f, " << b.subNorm << "f, "
       << b.ratioGain << "f, " << b.crestNorm << "f };\n"
       << "} // namespace justcomp::model\n";
     std::printf ("wrote %s\n", header.string().c_str());
@@ -614,7 +712,10 @@ std::map<std::string, std::string> readSlakhMeta (const fs::path& yaml)
     std::ifstream in (yaml);
     std::string line, stem, cls;
     bool rendered = false;
-    auto flush = [&] { if (! stem.empty() && rendered && ! cls.empty()) out[stem] = cls; };
+    auto flush = [&]
+    {
+        if (!stem.empty() && rendered && !cls.empty()) out[stem] = cls;
+    };
     while (std::getline (in, line))
     {
         if (line.size() > 4 && line.rfind ("  S", 0) == 0 && line.back() == ':' && line[3] >= '0' && line[3] <= '9')
@@ -624,8 +725,10 @@ std::map<std::string, std::string> readSlakhMeta (const fs::path& yaml)
             cls.clear();
             rendered = false;
         }
-        else if (auto k = line.find ("inst_class: "); k != std::string::npos) cls = line.substr (k + 12);
-        else if (line.find ("audio_rendered: true") != std::string::npos) rendered = true;
+        else if (auto k = line.find ("inst_class: "); k != std::string::npos)
+            cls = line.substr (k + 12);
+        else if (line.find ("audio_rendered: true") != std::string::npos)
+            rendered = true;
     }
     flush();
     return out;
@@ -633,12 +736,17 @@ std::map<std::string, std::string> readSlakhMeta (const fs::path& yaml)
 
 int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs::path& outCsv)
 {
-    struct Job { std::string split, track, stem; int label; fs::path flac; };
+    struct Job
+    {
+        std::string split, track, stem;
+        int label;
+        fs::path flac;
+    };
     std::vector<Job> jobs;
     for (const char* dirName : { "train", "validation", "test" })
     {
         const auto dir = audioRoot / dirName;
-        if (! fs::is_directory (dir)) continue;
+        if (!fs::is_directory (dir)) continue;
         for (const auto& track : fs::directory_iterator (dir))
         {
             const auto meta = readSlakhMeta (metaRoot / dirName / track.path().filename() / "metadata.yaml");
@@ -647,8 +755,8 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
                 const auto it = meta.find (f.path().stem().string());
                 const int label = it == meta.end() ? -1 : slakhLabel (it->second);
                 if (label >= 0 && f.path().extension() == ".flac")
-                    jobs.push_back ({ std::string (dirName) == "test" ? "test" : "train", track.path().filename().string(),
-                                      f.path().stem().string(), label, f.path() });
+                    jobs.push_back ({ std::string (dirName) == "test" ? "test" : "train",
+                                      track.path().filename().string(), f.path().stem().string(), label, f.path() });
             }
         }
     }
@@ -658,27 +766,38 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
     fs::create_directories (tmp);
     std::ofstream out (outCsv);
     out << "split,song,stem,label,window_s";
-    for (std::size_t i = 0; i < SignalFeatures::kDim; ++i) out << ",f" << i;
+    for (std::size_t i = 0; i < SignalFeatures::kDim; ++i)
+        out << ",f" << i;
     out << "\n";
     std::mutex mx;
-    std::atomic<int> done { 0 }, rows { 0 };
-    parallelFor (jobs.size(), [&] (std::size_t i) {
-        const auto& j = jobs[i];
-        const auto wav = tmp / (std::to_string (i) + ".wav");
-        // macOS afconvert decodes FLAC; shortcut: needs macOS, swap for a FLAC decoder to run elsewhere.
-        const std::string cmd = "afconvert -f WAVE -d LEI16 '" + j.flac.string() + "' '" + wav.string() + "' 2>/dev/null";
-        Stereo audio;
-        const bool ok = std::system (cmd.c_str()) == 0 && readWav (wav, audio);
-        fs::remove (wav);
-        if (ok)
-        {
-            const auto lines = windowRows (audio, j.split + ",\"slakh_" + j.track + "\"," + j.stem + "," + std::to_string (j.label), 6);
-            const std::lock_guard<std::mutex> lk (mx);
-            for (const auto& l : lines) out << l << "\n";
-            rows += (int) lines.size();
-        }
-        if (++done % 500 == 0) { std::printf ("  %d / %zu stems, %d rows\n", done.load(), jobs.size(), rows.load()); std::fflush (stdout); }
-    });
+    std::atomic<int> done{ 0 }, rows{ 0 };
+    parallelFor (jobs.size(),
+                 [&] (std::size_t i)
+                 {
+                     const auto& j = jobs[i];
+                     const auto wav = tmp / (std::to_string (i) + ".wav");
+                     // macOS afconvert decodes FLAC; shortcut: needs macOS, swap for a FLAC decoder to run elsewhere.
+                     const std::string cmd =
+                         "afconvert -f WAVE -d LEI16 '" + j.flac.string() + "' '" + wav.string() + "' 2>/dev/null";
+                     Stereo audio;
+                     const bool ok = std::system (cmd.c_str()) == 0 && readWav (wav, audio);
+                     fs::remove (wav);
+                     if (ok)
+                     {
+                         const auto lines = windowRows (
+                             audio, j.split + ",\"slakh_" + j.track + "\"," + j.stem + "," + std::to_string (j.label),
+                             6);
+                         const std::lock_guard<std::mutex> lk (mx);
+                         for (const auto& l : lines)
+                             out << l << "\n";
+                         rows += (int) lines.size();
+                     }
+                     if (++done % 500 == 0)
+                     {
+                         std::printf ("  %d / %zu stems, %d rows\n", done.load(), jobs.size(), rows.load());
+                         std::fflush (stdout);
+                     }
+                 });
     std::printf ("wrote %d rows to %s\n", rows.load(), outCsv.string().c_str());
     return 0;
 }
@@ -688,15 +807,13 @@ int main (int argc, char** argv)
 {
     if (argc >= 4 && std::string (argv[1]) == "extract")
         return extract (argv[2], argv[3], argc >= 5 && std::string (argv[4]) == "other");
-    if (argc >= 3 && std::string (argv[1]) == "eval")
-        return eval (argv[2], argc >= 4 ? argv[3] : "test");
-    if (argc >= 5 && std::string (argv[1]) == "extract-slakh")
-        return extractSlakh (argv[2], argv[3], argv[4]);
-    if (argc >= 3 && std::string (argv[1]) == "learn-check")
-        return learnCheck (argv[2]);
+    if (argc >= 3 && std::string (argv[1]) == "eval") return eval (argv[2], argc >= 4 ? argv[3] : "test");
+    if (argc >= 5 && std::string (argv[1]) == "extract-slakh") return extractSlakh (argv[2], argv[3], argv[4]);
+    if (argc >= 3 && std::string (argv[1]) == "learn-check") return learnCheck (argv[2]);
     if (argc >= 3 && std::string (argv[1]) == "ride-train")
         return rideTrain (argv[2], argc >= 4 ? argv[3] : "src/core/RideWeights.h");
-    std::fprintf (stderr, "usage:\n  justcomp_features extract <musdb18hq_root> <out.csv>\n  justcomp_features eval <features.csv> [split]\n"
+    std::fprintf (stderr, "usage:\n  justcomp_features extract <musdb18hq_root> <out.csv>\n  justcomp_features eval "
+                          "<features.csv> [split]\n"
                           "  justcomp_features extract-slakh <slakh_root> <metadata_root> <out.csv>\n"
                           "  justcomp_features learn-check <musdb18hq_root>\n"
                           "  justcomp_features ride-train <musdb18hq_root> [out_header]\n");
