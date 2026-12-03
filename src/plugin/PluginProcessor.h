@@ -3,14 +3,18 @@
 #include "../core/AiEngine.h"
 #include "../core/Analyzer.h"
 #include "../core/Compressor.h"
+#include "../io/UpdateCheck.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <vector>
 
 class justCompProcessor final : public juce::AudioProcessor,
@@ -105,9 +109,13 @@ public:
     juce::String statusLine() const;
     juce::String explanation() const;
 
-    /** Reference matching (message thread): sets the threshold so the learned audio, compressed, has the reference's
-        crest factor. Returns a sentence for the UI. */
+    /** Reference matching: sets the threshold so the learned audio, compressed, has the reference's
+        crest factor. `matchReferenceAsync` runs file decoding + DSP search off the message thread. */
     juce::String matchReference (const juce::File& referenceAudio);
+    void matchReferenceAsync (const juce::File& referenceAudio, std::function<void (juce::String)> onDone);
+
+    void startUpdateCheck();
+    juce::String newerVersion() const;
 
     /** One problem worth fixing right now, with a one-click fix (message thread). */
     struct Warning
@@ -169,8 +177,11 @@ public:
 
 private:
     void run() override;
+    void handleDispatchTick();
     void invalidateLearn();
     void parameterChanged (const juce::String& parameterID, float newValue) override;
+    void applyIntensityUpdate (std::uint64_t generation);
+    void syncCurrentProgramFromPresetName();
     justcomp::CompParams readBaseParams() const;
     bool applyReleaseSync (justcomp::CompParams& p, double bpm) const;
     void applyCompParamsToHost (const justcomp::CompParams& p, std::optional<std::uint64_t> generation = {},
@@ -325,8 +336,15 @@ private:
     std::atomic<double> hostBpm{ 120.0 }; // last host tempo seen by processBlock
     int lfeChannel = -1;                  // LFE index in the main bus (surround), cached in prepareToPlay
 
-    // Scope ring buffer (~60 Hz columns written from audio thread)
-    std::array<ScopePoint, kScopePoints> scopeRing{};
+    // Scope ring buffer (~60 Hz columns written from audio thread via atomic fields)
+    struct AtomicScopePoint
+    {
+        std::atomic<float> inputDb{ -100.0f };
+        std::atomic<float> outputDb{ -100.0f };
+        std::atomic<float> grDb{ 0.0f };
+        std::atomic<float> grDbR{ 0.0f };
+    };
+    std::array<AtomicScopePoint, kScopePoints> scopeRing{};
     std::atomic<int> scopeWriteIdx{ 0 };
 
     // Detector input history (pre sidechain EQ, mono) for the spectrum view; relaxed atomics, display only
@@ -349,7 +367,42 @@ private:
     Warning heldWarning;
     juce::String currentPresetName{ "Init" };
     std::atomic<int> suppressIntensityCallback{ 0 };
-    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+    struct CallbackGuard
+    {
+        std::mutex mutex;
+        bool alive = true;
+    };
+    struct DispatchTimer final : private juce::Timer
+    {
+        DispatchTimer (std::shared_ptr<CallbackGuard> g, std::function<void()> onTick)
+            : guard (std::move (g)), tick (std::move (onTick))
+        {
+            startTimer (15);
+        }
+        ~DispatchTimer() override { stopTimer(); }
+        void timerCallback() override
+        {
+            const std::lock_guard<std::mutex> lock (guard->mutex);
+            if (!guard->alive)
+            {
+                stopTimer();
+                return;
+            }
+            tick();
+        }
+        std::shared_ptr<CallbackGuard> guard;
+        std::function<void()> tick;
+    };
+    std::shared_ptr<CallbackGuard> callbackGuard = std::make_shared<CallbackGuard>();
+    std::unique_ptr<DispatchTimer> dispatchTimer;
+    std::atomic<bool> learnThreadCancel{ false };
+    std::atomic<bool> refMatchCancel{ false };
+    std::atomic<std::uint64_t> refMatchGeneration{ 0 };
+    std::thread refMatchThread;
+    std::atomic<std::uint64_t> stateGeneration{ 0 };
+    std::atomic<bool> latencyDirty{ false };
+    std::atomic<bool> aiIntensityDirty{ false };
+    juce::SharedResourcePointer<justcomp::UpdateCheck> updates;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (justCompProcessor)
 };
