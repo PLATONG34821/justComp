@@ -30,6 +30,7 @@
 #include "WavReader.h"
 
 #include <csv.hpp>
+#include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <array>
@@ -670,27 +671,24 @@ std::map<std::string, std::string> readSlakhMeta (const fs::path& yaml)
 {
     std::map<std::string, std::string> out;
     std::ifstream in (yaml);
-    std::string line, stem, cls;
-    bool rendered = false;
-    auto flush = [&]
+    if (!in) return out;
+    try
     {
-        if (!stem.empty() && rendered && !cls.empty()) out[stem] = cls;
-    };
-    while (std::getline (in, line))
-    {
-        if (line.size() > 4 && line.rfind ("  S", 0) == 0 && line.back() == ':' && line[3] >= '0' && line[3] <= '9')
+        const auto stems = YAML::Load (in)["stems"];
+        if (!stems || !stems.IsMap()) return out;
+        for (const auto& entry : stems)
         {
-            flush();
-            stem = line.substr (2, line.size() - 3);
-            cls.clear();
-            rendered = false;
+            const auto& meta = entry.second;
+            if (!meta.IsMap() || !meta["audio_rendered"].as<bool> (false)) continue;
+            if (auto cls = meta["inst_class"].as<std::string> (std::string{}); !cls.empty())
+                out.emplace (entry.first.as<std::string>(), std::move (cls));
         }
-        else if (auto k = line.find ("inst_class: "); k != std::string::npos)
-            cls = line.substr (k + 12);
-        else if (line.find ("audio_rendered: true") != std::string::npos)
-            rendered = true;
     }
-    flush();
+    catch (const YAML::Exception& e)
+    {
+        std::fprintf (stderr, "Invalid Slakh metadata %s: %s\n", yaml.string().c_str(), e.what());
+        return {};
+    }
     return out;
 }
 

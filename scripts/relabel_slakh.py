@@ -25,7 +25,7 @@ LABELS = {
 
 
 def read_meta(path: pathlib.Path) -> dict[str, str]:
-    """stem name (S00..) -> inst_class, for rendered stems (same parse as tools/features.cpp readSlakhMeta)."""
+    """stem name (S00..) -> inst_class, for rendered stems."""
     out, stem, cls, rendered = {}, "", "", False
     def flush():
         if stem and rendered and cls:

@@ -126,8 +126,18 @@ FetchContent_Declare(csv-parser
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(csv-parser)
 
+set(YAML_CPP_BUILD_TOOLS OFF)
+set(YAML_CPP_BUILD_CONTRIB OFF)
+set(YAML_CPP_BUILD_TESTS OFF)
+set(YAML_CPP_INSTALL OFF)
+FetchContent_Declare(yaml-cpp
+    URL https://codeload.github.com/jbeder/yaml-cpp/tar.gz/refs/tags/yaml-cpp-0.9.0
+    URL_HASH SHA256=25cb043240f828a8c51beb830569634bc7ac603978e0f69d6b63558dadefd49a
+    EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(yaml-cpp)
+
 add_executable(justcomp_features tools/features.cpp)
-target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_formats csv)
+target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_formats csv yaml-cpp::yaml-cpp)
 target_compile_definitions(justcomp_features PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justcomp_features PRIVATE -Wall -Wextra)
