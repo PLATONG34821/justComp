@@ -101,23 +101,52 @@ void checkLearnInterruption (int presetIndex)
     GrooveSynth groove;
     juce::AudioBuffer<float> audio (2, 512);
     juce::MidiBuffer midi;
+    const auto feedAudio = [&] (bool silent)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            if (silent)
+                audio.clear();
+            else
+                groove.fillBlock (audio, 0.9f);
+            learner->processBlock (audio, midi);
+        }
+    };
     const auto feedUntilFinishIsAvailable = [&]
     {
-        for (int i = 0; i < 400 && !learner->canFinishLearn(); ++i)
+        // Keep feeding while waiting for progress, since a busy analyzer can drop blocks from its FIFO.
+        return waitFor ([&]
         {
-            groove.fillBlock (audio, 0.9f);
-            learner->processBlock (audio, midi);
-            if (i % 16 == 15) pumpMs (20);
+            if (learner->canFinishLearn()) return true;
+            feedAudio (false);
+            return false;
+        }, 5000);
+    };
+    const auto waitWithoutDispatch = [] (auto ready)
+    {
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+        while (!ready())
+        {
+            if (juce::Time::getMillisecondCounterHiRes() >= deadline) return false;
+            juce::Thread::sleep (10);
         }
-        return waitFor ([&] { return learner->canFinishLearn(); });
+        return true;
     };
     const auto finishWithoutDispatch = [&]
     {
         learner->finishLearn();
-        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
-        while (learner->getTelemetry().learnProgress < 1.0f && juce::Time::getMillisecondCounterHiRes() < deadline)
-            juce::Thread::sleep (2);
-        return learner->isLearning() && learner->getTelemetry().learnProgress == 1.0f;
+        return waitWithoutDispatch ([&] { return learner->getTelemetry().learnProgress == 1.0f; }) &&
+               learner->isLearning();
+    };
+    const auto waitForAnalyzerToResume = [&]
+    {
+        // A quiet meter shows the worker is reading new input again, with its message still queued if it posted one.
+        return waitWithoutDispatch ([&]
+        {
+            if (learner->getTelemetry().inputLufs <= -60.0f) return true;
+            feedAudio (true);
+            return false;
+        });
     };
     const auto deEsserStillSet = [&]
     {
@@ -134,27 +163,21 @@ void checkLearnInterruption (int presetIndex)
     check (!learner->isLearning() && learner->getTelemetry().learnProgress == 0.0f,
            "Loading a factory preset cancels an in-flight Learn");
 
-    // Feed another capture and dispatch messages so any result from before the preset load has run.
+    const bool resumedAfterPreset = waitForAnalyzerToResume();
+    check (resumedAfterPreset, "Analyzer resumes after loading the preset");
+    pumpMs (40);
+    check (deEsserStillSet() && !learner->hasLearnedModel(),
+           "The old Learn result cannot replace the factory preset or its model");
+    if (!resumedAfterPreset) return;
+
     learner->startLearn();
     const bool finishingAgain = feedUntilFinishIsAvailable() && finishWithoutDispatch();
-    check (finishingAgain && deEsserStillSet() && !learner->hasLearnedModel(),
-           "The old Learn result cannot replace the factory preset or its model");
+    check (finishingAgain, "A second Smart Learn begins applying before message dispatch");
     if (!finishingAgain) return;
 
-    // The input meter reaches silence only after the worker has queued this result and gone back to reading audio.
-    for (int batch = 0; batch < 10 && learner->getTelemetry().inputLufs > -60.0f; ++batch)
-    {
-        for (int i = 0; i < 64; ++i)
-        {
-            audio.clear();
-            learner->processBlock (audio, midi);
-        }
-        juce::Thread::sleep (20);
-    }
-    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
-    while (learner->getTelemetry().inputLufs > -60.0f && juce::Time::getMillisecondCounterHiRes() < deadline)
-        juce::Thread::sleep (2);
-    check (learner->getTelemetry().inputLufs <= -60.0f, "Analyzer resumes while its Learn result is queued");
+    const bool resumedBeforeCancel = waitForAnalyzerToResume();
+    check (resumedBeforeCancel, "Analyzer resumes while its Learn result is queued");
+    if (!resumedBeforeCancel) return;
 
     learner->cancelLearn();
     learner->startLearn();
