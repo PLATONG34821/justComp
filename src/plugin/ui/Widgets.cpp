@@ -1,4 +1,3 @@
-#include "ParameterText.h"
 #include "Widgets.h"
 
 #include <algorithm>
@@ -139,10 +138,52 @@ void DynamicsVisualizer::update (
     const justCompProcessor::Telemetry& telemetry,
     const std::array<justCompProcessor::ScopePoint, justCompProcessor::kScopePoints>& history, bool autoRideEnabled)
 {
+    auto diff = [] (float a, float b) { return std::fabs (a - b) > 1.0e-3f; };
+    auto paramsDiffer = [&diff] (const CompParams& a, const CompParams& b)
+    {
+        return diff (a.thresholdDb, b.thresholdDb) || diff (a.ratio, b.ratio) || diff (a.kneeDb, b.kneeDb) ||
+               diff (a.makeupDb, b.makeupDb) || diff (a.mix, b.mix) || diff (a.scHpfHz, b.scHpfHz) ||
+               diff (a.scLpfHz, b.scLpfHz) || diff (a.scBellHz, b.scBellHz) || diff (a.scBellDb, b.scBellDb) ||
+               diff (a.scBellQ, b.scBellQ) || diff (a.scBell2Hz, b.scBell2Hz) || diff (a.scBell2Db, b.scBell2Db) ||
+               diff (a.scBell2Q, b.scBell2Q) || diff (a.scShelfHz, b.scShelfHz) || diff (a.scShelfDb, b.scShelfDb) ||
+               diff (a.scGainDb, b.scGainDb) || diff (a.spectral, b.spectral) || diff (a.specLowHz, b.specLowHz) ||
+               diff (a.specHighHz, b.specHighHz) || diff (a.clipCeilingDb, b.clipCeilingDb) ||
+               diff (a.rangeDb, b.rangeDb) || diff (a.floorDb, b.floorDb) || a.scHpfSlope != b.scHpfSlope ||
+               a.scLpfSlope != b.scLpfSlope || a.mode != b.mode || a.style != b.style || a.bypass != b.bypass ||
+               a.feedback != b.feedback || a.stereoMode != b.stereoMode || a.listen != b.listen ||
+               a.softClip != b.softClip;
+    };
+
+    bool changed = firstUpdate || autoRideEnabled != rideEnabled || diff (tel.detectorDb, telemetry.detectorDb) ||
+                   diff (tel.autoLufsTrimDb, telemetry.autoLufsTrimDb) ||
+                   diff ((float) tel.sampleRate, (float) telemetry.sampleRate) ||
+                   paramsDiffer (tel.baseParams, telemetry.baseParams) ||
+                   paramsDiffer (tel.effectiveParams, telemetry.effectiveParams);
+    if (!changed)
+    {
+        for (std::size_t b = 0; b < tel.spectralCutsDb.size(); ++b)
+            if (diff (tel.spectralCutsDb[b], telemetry.spectralCutsDb[b]))
+            {
+                changed = true;
+                break;
+            }
+    }
+    if (!changed)
+    {
+        for (std::size_t i = 0; i < history.size(); ++i)
+            if (diff (scope[i].inputDb, history[i].inputDb) || diff (scope[i].outputDb, history[i].outputDb) ||
+                diff (scope[i].grDb, history[i].grDb) || diff (scope[i].grDbR, history[i].grDbR))
+            {
+                changed = true;
+                break;
+            }
+    }
+
     tel = telemetry;
     scope = history;
     rideEnabled = autoRideEnabled;
-    repaint();
+    firstUpdate = false;
+    if (changed) repaint();
 }
 
 void DynamicsVisualizer::paint (juce::Graphics& g)
@@ -178,12 +219,15 @@ void DynamicsVisualizer::pushSidechain (const float* samples, int numSamples)
 
     // Hann-windowed full-scale sine peaks at N/4; fall back ~30 dB/s for a calm display at 60 fps.
     const float norm = 4.0f / (float) kFftSize;
+    bool changed = false;
     for (size_t i = 0; i < specDb.size(); ++i)
     {
         const float db = juce::Decibels::gainToDecibels (fftData[i] * norm, specFloorDb);
-        specDb[i] = std::max (db, specDb[i] - 0.5f);
+        const float nextDb = std::max (db, specDb[i] - 0.5f);
+        if (std::fabs (nextDb - specDb[i]) > 1.0e-3f) changed = true;
+        specDb[i] = nextDb;
     }
-    if (mode == Mode::Spectrum) repaint();
+    if (changed && mode == Mode::Spectrum) repaint();
 }
 
 juce::Rectangle<float> DynamicsVisualizer::spectrumPlot() const
@@ -284,8 +328,9 @@ void DynamicsVisualizer::paintSpectrum (juce::Graphics& g, juce::Rectangle<float
                     juce::Justification::centredRight, false);
     }
 
-    // Pre-EQ spectrum (filled) and post-EQ spectrum (what the detector hears, stroked).
-    juce::Path pre, post;
+    // Pre-EQ spectrum (filled), post-EQ spectrum (what the detector hears), and SC EQ curve.
+    const auto scCurve = Compressor::buildSidechainCurve (tel.effectiveParams, sr);
+    juce::Path pre, post, eq;
     const int points = std::max (32, (int) plot.getWidth() / 3);
     auto specY = [&plot] (float db)
     { return plot.getBottom() - juce::jlimit (0.0f, 1.0f, (db - specFloorDb) / -specFloorDb) * plot.getHeight(); };
@@ -299,12 +344,18 @@ void DynamicsVisualizer::paintSpectrum (juce::Graphics& g, juce::Rectangle<float
         float db = specFloorDb;
         for (int b = b0; b <= b1; ++b)
             db = std::max (db, specDb[(size_t) b]);
-        const float hz = hzFromX (x);
-        const float postDb = db + Compressor::sidechainResponseDb (tel.effectiveParams, hz, sr);
+        const float respDb = scCurve.responseDb (hzFromX (x));
+        const float postDb = db + respDb;
+        const float eqY = yFromEqDb (respDb);
         if (i == 0)
         {
             pre.startNewSubPath (x, plot.getBottom());
             post.startNewSubPath (x, specY (postDb));
+            eq.startNewSubPath (x, eqY);
+        }
+        else
+        {
+            eq.lineTo (x, eqY);
         }
         pre.lineTo (x, specY (db));
         post.lineTo (x, specY (postDb));
@@ -317,16 +368,6 @@ void DynamicsVisualizer::paintSpectrum (juce::Graphics& g, juce::Rectangle<float
     g.strokePath (post, juce::PathStrokeType (1.1f));
 
     // Sidechain EQ response curve
-    juce::Path eq;
-    for (int i = 0; i <= points; ++i)
-    {
-        const float x = plot.getX() + plot.getWidth() * (float) i / (float) points;
-        const float y = yFromEqDb (Compressor::sidechainResponseDb (tel.effectiveParams, hzFromX (x), sr));
-        if (i == 0)
-            eq.startNewSubPath (x, y);
-        else
-            eq.lineTo (x, y);
-    }
     g.setColour (Palette::accentTo);
     g.strokePath (eq, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
@@ -400,7 +441,20 @@ juce::Rectangle<float> DynamicsVisualizer::curvePlot() const
     return getLocalBounds().toFloat().reduced (14.0f, 9.0f).withTrimmedTop (16.0f);
 }
 
-float DynamicsVisualizer::curveRatioHandleInDb() const { return std::min (-4.0f, tel.baseParams.thresholdDb + 16.0f); }
+bool DynamicsVisualizer::hasCurveRatioHandle() const
+{
+    const auto m = tel.baseParams.mode;
+    return (m == CompMode::Expand || m == CompMode::Upward) ? (tel.baseParams.thresholdDb > -48.0f)
+                                                            : (tel.baseParams.thresholdDb < -12.0f);
+}
+
+float DynamicsVisualizer::curveRatioHandleInDb() const
+{
+    const auto m = tel.baseParams.mode;
+    if (m == CompMode::Expand || m == CompMode::Upward)
+        return std::max (-56.0f, tel.baseParams.thresholdDb - 16.0f);
+    return std::min (-4.0f, tel.baseParams.thresholdDb + 16.0f);
+}
 
 void DynamicsVisualizer::mouseDown (const juce::MouseEvent& e)
 {
@@ -445,7 +499,7 @@ void DynamicsVisualizer::mouseDown (const juce::MouseEvent& e)
             repaint();
             return;
         }
-        if (tel.baseParams.thresholdDb < -12.0f && e.position.getDistanceFrom ({ rx, ry }) < 13.0f)
+        if (hasCurveRatioHandle() && e.position.getDistanceFrom ({ rx, ry }) < 13.0f)
         {
             dragTarget = DragTarget::CurveRatio;
             onNodeEdit ("ratio", tel.baseParams.ratio, 0);
@@ -494,12 +548,34 @@ void DynamicsVisualizer::mouseDrag (const juce::MouseEvent& e)
             -60.0f +
             juce::jlimit (0.0f, 1.0f, (plot.getBottom() - e.position.y) / std::max (1.0f, plot.getHeight())) * 60.0f;
         const float rIn = curveRatioHandleInDb();
-        const float over = std::max (2.0f, rIn - tel.baseParams.thresholdDb);
-        const float baseOut = outDb - tel.baseParams.makeupDb - tel.autoLufsTrimDb;
+        const float mix = std::max (0.05f, tel.baseParams.mix);
+        const float dryLin = std::pow (10.0f, rIn * 0.05f);
+        const float outLin = std::pow (10.0f, outDb * 0.05f);
+        const float wetLin = std::max (1.0e-5f, (outLin - (1.0f - mix) * dryLin) / mix);
+        const float baseOut = 20.0f * std::log10 (wetLin) - tel.baseParams.makeupDb - tel.autoLufsTrimDb;
         const float gr = rIn - baseOut;
-        const float slope = juce::jlimit (0.0f, 0.992f, gr / over);
-        const float ratio =
-            slope >= 0.985f ? 100.0f : juce::jlimit (1.0f, 100.0f, 1.0f / std::max (0.01f, 1.0f - slope));
+
+        float ratio = tel.baseParams.ratio;
+        const auto m = tel.baseParams.mode;
+        if (m == CompMode::Expand)
+        {
+            const float under = std::max (2.0f, tel.baseParams.thresholdDb - rIn);
+            ratio = juce::jlimit (1.0f, 100.0f, 1.0f + std::max (0.0f, gr / under));
+        }
+        else if (m == CompMode::Upward)
+        {
+            const float under = std::max (2.0f, tel.baseParams.thresholdDb - rIn);
+            const float floorFade = std::clamp ((rIn - tel.baseParams.floorDb) / 12.0f, 0.05f, 1.0f);
+            const float slope = juce::jlimit (0.0f, 0.992f, std::max (0.0f, -gr / floorFade) / under);
+            ratio = slope >= 0.985f ? 100.0f : juce::jlimit (1.0f, 100.0f, 1.0f / std::max (0.01f, 1.0f - slope));
+        }
+        else
+        {
+            const float over = std::max (2.0f, rIn - tel.baseParams.thresholdDb);
+            const float signedGr = (m == CompMode::Inflate) ? -gr : gr;
+            const float slope = juce::jlimit (0.0f, 0.992f, signedGr / over);
+            ratio = slope >= 0.985f ? 100.0f : juce::jlimit (1.0f, 100.0f, 1.0f / std::max (0.01f, 1.0f - slope));
+        }
         onNodeEdit ("ratio", ratio, 1);
         return;
     }
@@ -568,7 +644,7 @@ void DynamicsVisualizer::mouseMove (const juce::MouseEvent& e)
         const float ry = yFromDb (transferOutputDb (rIn, tel.effectiveParams, tel.autoLufsTrimDb));
         if (e.position.getDistanceFrom ({ tx, ty }) < 13.0f)
             ht = DragTarget::CurveThreshold;
-        else if (tel.baseParams.thresholdDb < -12.0f && e.position.getDistanceFrom ({ rx, ry }) < 13.0f)
+        else if (hasCurveRatioHandle() && e.position.getDistanceFrom ({ rx, ry }) < 13.0f)
             ht = DragTarget::CurveRatio;
         setMouseCursor (ht != DragTarget::None ? juce::MouseCursor::PointingHandCursor
                                                : juce::MouseCursor::NormalCursor);
@@ -843,7 +919,7 @@ void DynamicsVisualizer::paintCurve (juce::Graphics& g, juce::Rectangle<float> a
         g.setColour (Palette::text);
         g.fillEllipse (tx - 3.5f, ty - 3.5f, 7.0f, 7.0f);
 
-        if (tel.baseParams.thresholdDb < -12.0f)
+        if (hasCurveRatioHandle())
         {
             const float rIn = curveRatioHandleInDb();
             const float rx = xFromDb (rIn);
@@ -880,7 +956,11 @@ StereoMeterStrip::StereoMeterStrip()
 
 void StereoMeterStrip::update (const justCompProcessor::Telemetry& t)
 {
-    tel = t;
+    auto diff = [] (float a, float b) { return std::fabs (a - b) > 1.0e-3f; };
+    const float prevInHL = inHoldL, prevInHR = inHoldR, prevOutHL = outHoldL, prevOutHR = outHoldR;
+    const float prevGrHL = grHoldL, prevGrHR = grHoldR, prevPeakTp = peakTpDb;
+    const bool prevClipped = tpClipped;
+
     const bool ms = t.effectiveParams.stereoMode != StereoMode::LR;
     juce::ignoreUnused (ms);
     auto stepPeakHold = [] (float cur, float& hold, int& cnt)
@@ -917,7 +997,19 @@ void StereoMeterStrip::update (const justCompProcessor::Telemetry& t)
 
     if (t.outputTruePeakDb > peakTpDb) peakTpDb = t.outputTruePeakDb;
     if (t.outputTruePeakDb > 0.0f) tpClipped = true;
-    repaint();
+
+    const bool changed = firstUpdate || diff (tel.inputPeakDbL, t.inputPeakDbL) ||
+                         diff (tel.inputPeakDbR, t.inputPeakDbR) || diff (tel.outputPeakDbL, t.outputPeakDbL) ||
+                         diff (tel.outputPeakDbR, t.outputPeakDbR) || diff (tel.gainReductionDbL, t.gainReductionDbL) ||
+                         diff (tel.gainReductionDbR, t.gainReductionDbR) ||
+                         diff (tel.outputTruePeakDb, t.outputTruePeakDb) || tel.gainIsBoost != t.gainIsBoost ||
+                         tel.effectiveParams.stereoMode != t.effectiveParams.stereoMode || diff (prevInHL, inHoldL) ||
+                         diff (prevInHR, inHoldR) || diff (prevOutHL, outHoldL) || diff (prevOutHR, outHoldR) ||
+                         diff (prevGrHL, grHoldL) || diff (prevGrHR, grHoldR) || diff (prevPeakTp, peakTpDb) ||
+                         prevClipped != tpClipped;
+    tel = t;
+    firstUpdate = false;
+    if (changed) repaint();
 }
 
 void StereoMeterStrip::mouseDown (const juce::MouseEvent&)
@@ -1012,16 +1104,17 @@ constexpr float knobStart = -0.75f * pi, knobEnd = 0.75f * pi;
 
 Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, juce::String labelText,
             std::function<juce::String (float)> formatter, bool bipolarFromZero)
-    : param (*apvts.getParameter (paramId)), attachment (
-                                                 param,
-                                                 [this] (float v)
-                                                 {
-                                                     currentPlain = v;
-                                                     valueLabel.setText (formatValue (v), juce::dontSendNotification);
-                                                     repaint();
-                                                 },
-                                                 apvts.undoManager),
-      label (std::move (labelText)), formatValue (std::move (formatter)), bipolar (bipolarFromZero)
+    : param (*apvts.getParameter (paramId)), label (std::move (labelText)), formatValue (std::move (formatter)),
+      bipolar (bipolarFromZero),
+      attachment (
+          param,
+          [this] (float v)
+          {
+              currentPlain = v;
+              valueLabel.setText (formatValue (v), juce::dontSendNotification);
+              repaint();
+          },
+          apvts.undoManager)
 {
     setName (paramId);
     setTitle (label);
@@ -1053,7 +1146,7 @@ Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& param
 
 float Knob::parseText (const juce::String& text) const
 {
-    return parseParameterText (param, text, true);
+    return parseParameterText (param, text, parseOptions);
 }
 
 void Knob::setEffectiveValue (float eff, bool show)
@@ -1177,6 +1270,7 @@ void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDeta
 ChoiceMenu::ChoiceMenu (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId,
                         juce::String captionText)
     : param (dynamic_cast<juce::AudioParameterChoice&> (*apvts.getParameter (paramId))),
+      caption (std::move (captionText)),
       attachment (
           param,
           [this] (float v)
@@ -1184,8 +1278,7 @@ ChoiceMenu::ChoiceMenu (juce::AudioProcessorValueTreeState& apvts, const juce::S
               index = juce::roundToInt (v);
               repaint();
           },
-          apvts.undoManager),
-      caption (std::move (captionText))
+          apvts.undoManager)
 {
     setName (paramId);
     setTitle (caption);
