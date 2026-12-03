@@ -1,6 +1,5 @@
 #pragma once
 
-#include "../io/UpdateCheck.h"
 #include "PluginProcessor.h"
 #include "ui/Theme.h"
 #include "ui/Widgets.h"
@@ -84,7 +83,6 @@ private:
     std::unique_ptr<juce::FileChooser> presetChooser, referenceChooser;
     justcomp::ui::PillButton warningButton; // shows the current problem; click applies its fix
     justcomp::ui::PillButton updateButton;  // "justComp x.y is out" (when no warning is showing)
-    juce::SharedResourcePointer<justcomp::UpdateCheck> updates;
     justCompProcessor::Warning warning;
 
     // Hero
@@ -127,6 +125,7 @@ private:
     justCompProcessor::Telemetry lastTel{};
     float peakHoldGrDb = 0.0f;
     int peakHoldFrames = 0;
+    juce::String lastReadoutKey, lastAiKey;
 
     juce::TooltipWindow tooltips{ this, 650 };
 
