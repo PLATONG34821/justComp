@@ -21,6 +21,20 @@ include(cmake/Packaging.cmake)
 
 option(JUSTCOMP_USE_SIMD_FIR "Use the experimental SIMD linear-phase oversampler when supported" OFF)
 
+set(JUSTCOMP_EIGEN_VERSION 5.0.1)
+set(JUSTCOMP_EIGEN_SOURCE_URL "https://gitlab.com/libeigen/eigen/-/archive/${JUSTCOMP_EIGEN_VERSION}/eigen-${JUSTCOMP_EIGEN_VERSION}.tar.gz")
+FetchContent_Declare(eigen
+    URL "${JUSTCOMP_EIGEN_SOURCE_URL}"
+    URL_HASH SHA256=e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR unused)
+FetchContent_MakeAvailable(eigen)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Eigen-SOURCE.txt" CONTENT [=[
+This build uses Eigen @JUSTCOMP_EIGEN_VERSION@ under the Mozilla Public License 2.0.
+The unmodified Eigen source is available at @JUSTCOMP_EIGEN_SOURCE_URL@.
+See COPYING.MPL2 and the accompanying third-party notices.
+]=] @ONLY)
+
 # ---------------------------------------------------------------- core: real-time DSP + analyzer + AI
 add_library(justcomp_core STATIC
     src/core/Compressor.cpp
@@ -28,6 +42,8 @@ add_library(justcomp_core STATIC
     src/core/Analyzer.cpp
     src/core/AiEngine.cpp)
 target_include_directories(justcomp_core PUBLIC src/core)
+target_include_directories(justcomp_core SYSTEM PRIVATE "${eigen_SOURCE_DIR}")
+target_compile_definitions(justcomp_core PRIVATE EIGEN_MPL2_ONLY)
 target_include_directories(justcomp_core SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::juce_dsp,INTERFACE_INCLUDE_DIRECTORIES>")
 target_compile_definitions(justcomp_core PRIVATE "$<TARGET_PROPERTY:juce::juce_core,INTERFACE_COMPILE_DEFINITIONS>")
 target_link_libraries(justcomp_core INTERFACE juce::juce_dsp)
@@ -86,6 +102,25 @@ target_link_libraries(justComp PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
+
+# Ship the notice alongside the binary, before signing or installing the bundle.
+foreach(format IN LISTS JUSTCOMP_FORMATS)
+    set(plugin_target "justComp_${format}")
+    if(APPLE)
+        set(license_dir "$<TARGET_BUNDLE_CONTENT_DIR:${plugin_target}>/Resources")
+    else()
+        set(license_dir "$<TARGET_FILE_DIR:${plugin_target}>/../Resources")
+    endif()
+    add_custom_command(TARGET ${plugin_target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${license_dir}/Eigen"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_BINARY_DIR}/Eigen-SOURCE.txt"
+            "${eigen_SOURCE_DIR}/COPYING.MPL2" "${eigen_SOURCE_DIR}/COPYING.README"
+            "${eigen_SOURCE_DIR}/COPYING.BSD" "${eigen_SOURCE_DIR}/COPYING.MINPACK"
+            "${eigen_SOURCE_DIR}/COPYING.APACHE" "${license_dir}/Eigen/"
+        VERBATIM)
+endforeach()
 
 option(JUSTCOMP_INSTALL_PLUGINS "Install built plug-ins into the user's plug-in folders after building" ON)
 set(justcomp_install OFF)

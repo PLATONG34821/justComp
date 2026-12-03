@@ -1,4 +1,5 @@
 #include "AiEngine.h"
+#include "DenseLayer.h"
 #include "ModelWeights.h"
 
 #include <algorithm>
@@ -87,29 +88,14 @@ std::array<float, kNumProfiles> AiEngine::classify (const SignalFeatures& featur
 {
     const auto z = normalizeFeatures (features);
 
-    std::array<float, model::kClsHidden> h{};
-    for (int o = 0; o < model::kClsHidden; ++o)
-    {
-        float acc = model::kClsB1[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kFeatDim;
-        for (int i = 0; i < model::kFeatDim; ++i)
-            acc += model::kClsW1[row + (std::size_t) i] * z[(std::size_t) i];
-        h[(std::size_t) o] = silu (acc);
-    }
-
-    std::array<float, model::kNumClasses> logits{};
-    float maxLogit = -1.0e9f;
-    for (int c = 0; c < model::kNumClasses; ++c)
-    {
-        float acc = model::kClsB2[(std::size_t) c];
-        const std::size_t row = (std::size_t) c * model::kClsHidden;
-        for (int i = 0; i < model::kClsHidden; ++i)
-            acc += model::kClsW2[row + (std::size_t) i] * h[(std::size_t) i];
-        logits[(std::size_t) c] = acc;
-        maxLogit = std::max (maxLogit, acc);
-    }
+    auto h = denseLayer (z, model::kClsW1, model::kClsB1);
+    for (auto& value : h)
+        value = silu (value);
+    const auto logits = denseLayer (h, model::kClsW2, model::kClsB2);
+    const float maxLogit = *std::max_element (logits.begin(), logits.end());
 
     static_assert (model::kNumClasses == kNumProfiles, "retrain: scripts/train_model.py must match SourceProfile");
+
     std::array<float, kNumProfiles> probs{};
     float sumExp = 0.0f;
     for (int c = 0; c < kNumProfiles; ++c)
