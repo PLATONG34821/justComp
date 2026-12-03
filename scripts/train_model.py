@@ -321,6 +321,8 @@ def load_real(csv_paths: list[pathlib.Path], rng: random.Random) -> tuple[list, 
                 if not all(math.isfinite(v) for v in feats):
                     continue
                 cls = int(row["label"])
+                if cls < 0 or cls >= NUM_CLASSES:
+                    continue
                 if row["split"] == "train":
                     gain = rng.uniform(-12.0, 6.0)
                     feats = [v + gain if d < 5 else v for d, v in enumerate(feats)]
@@ -410,6 +412,8 @@ def main() -> None:
 
     train_data = norm_set(train_raw)
     val_data = norm_set(val_raw)
+    if not val_data:
+        raise RuntimeError("Validation dataset is empty; cannot evaluate or export weights.")
 
     cls_w1 = AdamParam(CLS_H * FEAT_DIM, math.sqrt(2.0 / FEAT_DIM), rng)
     cls_b1 = AdamParam(CLS_H, 0.0, rng)
@@ -425,6 +429,8 @@ def main() -> None:
     for step in range(1, cls_steps + 1):
         cls_w1.zero_grad(); cls_b1.zero_grad(); cls_w2.zero_grad(); cls_b2.zero_grad()
         batch = balanced_batch(batch_size)
+        if not batch:
+            raise RuntimeError("Training batch is empty.")
         for z, y, *_ in batch:
             a1 = [0.0] * CLS_H
             h1 = [0.0] * CLS_H
@@ -467,7 +473,7 @@ def main() -> None:
 
         lr = 0.012 if step < int(cls_steps * 0.63) else 0.004
         for p in (cls_w1, cls_b1, cls_w2, cls_b2):
-            p.step(lr, step, 1.0 / batch_size)
+            p.step(lr, step, 1.0 / len(batch))
 
     def predict_probs(z: list[float]) -> list[float]:
         h1 = [silu(cls_b1.v[o] + sum(cls_w1.v[o * FEAT_DIM + i] * z[i] for i in range(FEAT_DIM))) for o in range(CLS_H)]
@@ -499,6 +505,8 @@ def main() -> None:
         for p in (reg_w1, reg_b1, reg_w2, reg_b2, reg_w3, reg_b3):
             p.zero_grad()
         batch = balanced_batch(batch_size)
+        if not batch:
+            raise RuntimeError("Training batch is empty.")
         for z, y, targets, raw_feats in batch:
             r_draw = rng.random()
             if r_draw < 0.30:
@@ -565,7 +573,7 @@ def main() -> None:
 
         lr = 0.010 if step < int(reg_steps * 0.67) else 0.003
         for p in (reg_w1, reg_b1, reg_w2, reg_b2, reg_w3, reg_b3):
-            p.step(lr, step, 1.0 / batch_size)
+            p.step(lr, step, 1.0 / len(batch))
 
     se_sum = 0.0
     for z, y, targets, _ in val_data:
