@@ -22,6 +22,10 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJUSTCOMP_INSTALL_PLUGI
 cmake --build build
 ```
 
+To try the SIMD linear-phase FIR path, configure with `-DJUSTCOMP_USE_SIMD_FIR=ON`. It uses JUCE SIMD
+where available, with a scalar fallback. Release builds use the scalar path by default. To compare the
+implementations without building the plug-in, build and run `justcomp_oversampling_bench` in Release.
+
 **Build outputs (`0.0.1`):**
 - **VST3 (all platforms):** `build/justComp_artefacts/Release/VST3/justComp.vst3`
 - **AU (macOS):** `build/justComp_artefacts/Release/AU/justComp.component`

@@ -1,9 +1,15 @@
 #pragma once
 
+#if defined(JUSTCOMP_SIMD_FIR_AVAILABLE)
+#include "SimdHalfbandStage.h"
+#endif
+
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -14,7 +20,7 @@ namespace justcomp
     Pairs = 8 (31 taps, later stages): their input is already band-limited, so 31 taps stay as flat with >90 dB rejection.
     Exact integer roundtrip delay of (2 * Pairs - 1) input-rate samples. */
 template <int Pairs>
-class HalfbandStage2x
+class ScalarHalfbandStage2x
 {
     static_assert (Pairs >= 2 && (Pairs & (Pairs - 1)) == 0, "Pairs must be a power of two (ring-buffer masks)");
 
@@ -23,11 +29,13 @@ public:
     static constexpr int kTaps = 4 * kPairs - 1;
     static constexpr int kLatencySamples = 2 * kPairs - 1;
 
-    HalfbandStage2x()
+    ScalarHalfbandStage2x()
     {
         initCoeffs();
         reset();
     }
+
+    const auto& coefficients() const { return coeffs; }
 
     void reset()
     {
@@ -170,7 +178,8 @@ private:
 
 /** Stereo 1x / 2x / 4x / 8x / 16x oversampler supporting both Linear-Phase FIR (exact integer PDC latency,
     zero phase shift for parallel Dry/Wet) and Minimum-Phase polyphase IIR (0-sample latency, zero pre-ringing). */
-class StereoOversampler
+template <bool UseSimd>
+class StereoOversamplerFor
 {
 public:
     static constexpr int kMaxOrder = 4;
@@ -263,10 +272,25 @@ public:
     }
 
 private:
-    using FirstStage = HalfbandStage2x<32>;
+    template <int Pairs>
+#if defined(JUSTCOMP_SIMD_FIR_AVAILABLE) && JUCE_USE_SIMD
+    using FirStage = std::conditional_t<UseSimd, SimdHalfbandStage2x<Pairs, ScalarHalfbandStage2x<Pairs>>,
+                                        ScalarHalfbandStage2x<Pairs>>;
+#else
+    using FirStage = ScalarHalfbandStage2x<Pairs>;
+#endif
+
+    using FirstStage = FirStage<32>;
     FirstStage first[2];
-    HalfbandStage2x<8> rest[kMaxOrder - 1][2];
+    FirStage<8> rest[kMaxOrder - 1][2];
     MinPhaseHalfbandStage2x minStages[kMaxOrder][2];
     float align[kMaxOrder][2]{};
 };
+using ScalarStereoOversampler = StereoOversamplerFor<false>;
+using SimdStereoOversampler = StereoOversamplerFor<true>;
+#if defined(JUSTCOMP_USE_SIMD_FIR)
+using StereoOversampler = SimdStereoOversampler;
+#else
+using StereoOversampler = ScalarStereoOversampler;
+#endif
 } // namespace justcomp

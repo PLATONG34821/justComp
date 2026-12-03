@@ -279,7 +279,7 @@ int main()
 
         // Oversampled External Sidechain is upsampled like the main path: feeding the input itself
         // as the ext key must match internal-sidechain output (same band-limited, time-aligned detector).
-        for (const bool minPh : { false, true })
+        for (const auto& [order, minPh] : { std::pair{ 1, false }, { 2, false }, { 3, false }, { 4, false }, { 2, true } })
         {
             const int n = sr / 2;
             std::vector<float> src ((std::size_t) n);
@@ -301,7 +301,8 @@ int main()
                 cp.releaseMs = 60.0f;
                 cp.style = CompStyle::Vca;
                 cp.autoLufsMatch = false;
-                cp.oversamplingOrder = 2;
+                cp.oversamplingOrder = order;
+                cp.mix = minPh ? 1.0f : 0.5f;
                 cp.minPhaseOs = minPh;
                 cp.extSidechain = ext;
                 c.setParams (cp, true);
@@ -313,8 +314,9 @@ int main()
             float maxDiff = 0.0f;
             for (int i = 0; i < n; ++i)
                 maxDiff = std::max (maxDiff, std::fabs (internal[(std::size_t) i] - external[(std::size_t) i]));
-            check (maxDiff < 1.0e-5f, std::string ("4x ") + (minPh ? "Minimum-Phase" : "Linear-Phase") +
-                                          " Ext Sidechain keyed by the input matches internal sidechain (max diff " +
+            check (maxDiff < 1.0e-5f, std::to_string (1 << order) +
+                                          (minPh ? "x Minimum-Phase" : "x Linear-Phase Mix 50%") +
+                                          " Ext Sidechain matches internal sidechain (max diff " +
                                           std::to_string (maxDiff) + ")");
         }
     }
@@ -1340,19 +1342,23 @@ int main()
                                                               std::to_string (cWith) + " dB vs " +
                                                               std::to_string (cNo) + " dB when linked)");
 
-            // 2x linear-phase oversampling in 5.1: reported latency matches where an impulse really comes out.
-            CompParams os = plain;
-            os.thresholdDb = 0.0f;
-            os.oversamplingOrder = 1;
-            std::vector<std::vector<float>> imp (6, std::vector<float> ((std::size_t) n, 0.0f));
-            imp[0][1000] = 0.5f;
-            const auto [lat, bmOs] = run51 (os, 3, imp);
-            int peakAt = 0;
-            for (int i = 0; i < n; ++i)
-                if (std::fabs (imp[0][(std::size_t) i]) > std::fabs (imp[0][(std::size_t) peakAt])) peakAt = i;
-            check (lat == StereoOversampler::latencySamples (1) && peakAt == 1000 + lat,
-                   "5.1 2x oversampling: impulse arrives exactly at the reported " + std::to_string (lat) +
-                       "-sample latency");
+            // Check both dry/wet alignment and reported latency on the 5.1 path at every FIR rate.
+            for (int order : { 1, 2, 3, 4 })
+            {
+                CompParams os = plain;
+                os.thresholdDb = 0.0f;
+                os.oversamplingOrder = order;
+                os.mix = 0.5f;
+                std::vector<std::vector<float>> imp (6, std::vector<float> ((std::size_t) n, 0.0f));
+                imp[0][1000] = 0.5f;
+                const auto lat = run51 (os, 3, imp).first;
+                int peakAt = 0;
+                for (int i = 0; i < n; ++i)
+                    if (std::fabs (imp[0][(std::size_t) i]) > std::fabs (imp[0][(std::size_t) peakAt])) peakAt = i;
+                check (lat == StereoOversampler::latencySamples (order) && peakAt == 1000 + lat,
+                       "5.1 " + std::to_string (1 << order) + "x Mix 50%: impulse arrives at the reported " +
+                           std::to_string (lat) + "-sample latency");
+            }
 
             // Auto-LUFS keeps 5.1 loudness matched while compressing; spectral tames a poking band.
             CompParams lu = plain;
