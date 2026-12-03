@@ -746,28 +746,43 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
 void justCompProcessor::startLearn()
 {
-    learnProgressState.store (0.0f, std::memory_order_relaxed);
-    waitingAudioState.store (true, std::memory_order_relaxed);
-    learnFinishRequested.store (false, std::memory_order_relaxed);
-    learnApplying.store (false, std::memory_order_release);
-    learnResetRequested.store (true, std::memory_order_release);
-    learningState.store (true, std::memory_order_release);
+    {
+        const juce::ScopedLock lock (learnLock);
+        learnProgressState.store (0.0f, std::memory_order_relaxed);
+        waitingAudioState.store (true, std::memory_order_relaxed);
+        learnFinishRequested.store (false, std::memory_order_relaxed);
+        learnApplying.store (false, std::memory_order_release);
+        learningState.store (true, std::memory_order_release);
+        learnGeneration.fetch_add (1, std::memory_order_release);
+    }
     notify();
     sendChangeMessage();
 }
 
 void justCompProcessor::cancelLearn()
 {
+    invalidateLearn();
+    sendChangeMessage();
+}
+
+void justCompProcessor::invalidateLearn()
+{
+    const juce::ScopedLock lock (learnLock);
     learningState.store (false, std::memory_order_release);
     learnApplying.store (false, std::memory_order_release);
+    learnFinishRequested.store (false, std::memory_order_relaxed);
     waitingAudioState.store (false, std::memory_order_relaxed);
     learnProgressState.store (0.0f, std::memory_order_relaxed);
-    sendChangeMessage();
+    learnGeneration.fetch_add (1, std::memory_order_release);
 }
 
 void justCompProcessor::finishLearn()
 {
-    learnFinishRequested.store (true, std::memory_order_release);
+    {
+        const juce::ScopedLock lock (learnLock);
+        if (!learningState.load (std::memory_order_relaxed)) return;
+        learnFinishRequested.store (true, std::memory_order_release);
+    }
     notify();
 }
 
@@ -798,6 +813,7 @@ void justCompProcessor::toggleAbSlot()
 
     undoManager.beginNewTransaction ("Switch A/B");
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+    invalidateLearn();
     {
         const juce::ScopedLock sl (stateLock);
         const bool sameLearned =
@@ -928,26 +944,32 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
         return;
     }
 
-    if (suppressIntensityCallback.load (std::memory_order_relaxed) > 0) return;
-
-    if (!hasLearned.load (std::memory_order_acquire)) return;
-
-    justcomp::AiPrediction copy;
-    {
-        const juce::ScopedLock sl (stateLock);
-        copy = learnedPrediction;
-    }
-    const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
-    const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
-    const auto goal =
-        (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
-    const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup, goal);
+    const auto generation = learnGeneration.load (std::memory_order_acquire);
+    if (suppressIntensityCallback.load (std::memory_order_relaxed) > 0 ||
+        !hasLearned.load (std::memory_order_acquire))
+        return;
 
     auto guard = alive;
     juce::MessageManager::callAsync (
-        [this, guard, updated]
+        [this, guard, generation]
         {
             if (!guard->load (std::memory_order_acquire)) return;
+            const juce::ScopedLock lock (learnLock);
+            if (generation != learnGeneration.load (std::memory_order_relaxed) ||
+                suppressIntensityCallback.load (std::memory_order_relaxed) > 0 ||
+                !hasLearned.load (std::memory_order_acquire))
+                return;
+
+            justcomp::AiPrediction copy;
+            {
+                const juce::ScopedLock sl (stateLock);
+                copy = learnedPrediction;
+            }
+            const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+            const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+            const auto goal =
+                (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
+            const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup, goal);
             applyCompParamsToHost (updated, true);
             sendChangeMessage();
         });
@@ -956,12 +978,16 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
 void justCompProcessor::run()
 {
     std::vector<float> tempL (4096), tempR (4096);
+    std::vector<float> learnAudioPendingL, learnAudioPendingR;
+    std::uint64_t captureGeneration = 0;
+    double captureRate = 48000.0;
     int framesSinceRide = 0;
     int framesSinceClassify = 0;
 
     while (!threadShouldExit())
     {
-        if (analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel))
+        const bool reconfigured = analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel);
+        if (reconfigured)
         {
             // Drain stale samples on the reader thread instead of resetting the FIFO from prepareToPlay.
             const int stale = audioFifo.getNumReady();
@@ -971,22 +997,23 @@ void justCompProcessor::run()
                 audioFifo.prepareToRead (stale, s1, n1, s2, n2);
                 audioFifo.finishedRead (n1 + n2);
             }
-            analyzer.prepare (currentSampleRate.load (std::memory_order_relaxed));
+            captureRate = currentSampleRate.load (std::memory_order_relaxed);
+            analyzer.prepare (captureRate);
             aiEngine.resetAutoRide();
         }
 
-        if (learnResetRequested.exchange (false, std::memory_order_acq_rel))
+        const auto generation = learnGeneration.load (std::memory_order_acquire);
+        if (reconfigured || captureGeneration != generation)
         {
+            captureGeneration = generation;
             analyzer.resetLearn();
             learnAudioPendingL.clear();
             learnAudioPendingR.clear();
-            const double sr = currentSampleRate.load (std::memory_order_relaxed);
+            if (learningState.load (std::memory_order_acquire))
             {
-                const juce::ScopedLock sl (stateLock);
-                learnAudioRate = sr;
+                learnAudioPendingL.reserve ((std::size_t) (15.5 * captureRate));
+                learnAudioPendingR.reserve ((std::size_t) (15.5 * captureRate));
             }
-            learnAudioPendingL.reserve ((std::size_t) (15.5 * sr));
-            learnAudioPendingR.reserve ((std::size_t) (15.5 * sr));
         }
 
         const bool finishNow = learningState.load (std::memory_order_acquire) &&
@@ -1001,7 +1028,7 @@ void justCompProcessor::run()
         }
 
         int completedFrames = 0;
-        while (ready > 0 && !threadShouldExit())
+        while (ready > 0 && !threadShouldExit() && generation == learnGeneration.load (std::memory_order_acquire))
         {
             const int chunk = std::min (ready, (int) tempL.size());
             int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
@@ -1022,7 +1049,8 @@ void justCompProcessor::run()
 
             // Keep the audible part of what Learn hears so its settings can be tested on it afterwards.
             if (learningState.load (std::memory_order_relaxed) &&
-                learnAudioPendingL.size() < (std::size_t) (15.0 * currentSampleRate.load (std::memory_order_relaxed)))
+                generation == learnGeneration.load (std::memory_order_acquire) &&
+                learnAudioPendingL.size() < (std::size_t) (15.0 * captureRate))
             {
                 float peak = 0.0f;
                 for (int i = 0; i < n1 + n2; ++i)
@@ -1058,75 +1086,88 @@ void justCompProcessor::run()
         }
 
         // Option A: Smart Learn state machine (15 s of active audio, or Finish after 3 s)
+        bool completeLearn = false;
         if (learningState.load (std::memory_order_acquire))
         {
-            const int activeFrames = analyzer.activeLearnFrames();
-            waitingAudioState.store (silentNow && activeFrames < kLearnFramesNeeded, std::memory_order_relaxed);
-            const float prog = std::clamp ((float) activeFrames / (float) kLearnFramesNeeded, 0.0f, 1.0f);
-            learnProgressState.store (prog, std::memory_order_relaxed);
-
-            if (activeFrames >= kLearnFramesNeeded ||
-                (activeFrames >= kLearnFramesMin && learnFinishRequested.load (std::memory_order_acquire)))
+            const juce::ScopedLock lock (learnLock);
+            if (generation == learnGeneration.load (std::memory_order_relaxed) &&
+                learningState.load (std::memory_order_relaxed))
             {
-                // Stop capturing here so this can't fire twice, but keep isLearning() true until the
-                // refined settings have been applied on the message thread.
-                learnApplying.store (true, std::memory_order_release);
-                learningState.store (false, std::memory_order_release);
-                learnFinishRequested.store (false, std::memory_order_relaxed);
-                learnProgressState.store (1.0f, std::memory_order_relaxed);
-                const auto feat = analyzer.computeLearnFeatures();
-                const auto selProfile = (justcomp::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0,
-                                                                              justcomp::kNumProfiles);
-                const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
-                const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
-                const bool extSc = pExtSc->load (std::memory_order_relaxed) > 0.5f;
-                const auto goal =
-                    (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
-
-                auto pred =
-                    justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc, goal);
-                justcomp::AiEngine::refineOnAudio (pred, intensity, autoMakeup, learnAudioPendingL.data(),
-                                                   learnAudioPendingR.data(), learnAudioPendingL.size(),
-                                                   learnAudioRate);
-                pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup, goal);
+                const int activeFrames = analyzer.activeLearnFrames();
+                completeLearn = activeFrames >= kLearnFramesNeeded ||
+                                (activeFrames >= kLearnFramesMin && learnFinishRequested.load (std::memory_order_relaxed));
+                if (completeLearn)
                 {
-                    const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
-                    const juce::ScopedLock sl (stateLock);
-                    learnedPrediction = pred;
-                    learnAudioL.swap (learnAudioPendingL);
-                    learnAudioR.swap (learnAudioPendingR);
-                    lastExplanation = juce::String (justcomp::AiEngine::explain (pred));
-                    lastSummary = (pred.smartDucking ? juce::String ("Smart Duck")
-                                                     : juce::String (justcomp::profileName (pred.detectedProfile))) +
-                                  sep + justcomp::styleName (pred.params.style) + sep +
-                                  juce::String (feat.lufsIntegrated, 1) + " LUFS";
+                    // Keep isLearning() true until the message thread applies this session's result.
+                    learnApplying.store (true, std::memory_order_release);
+                    learningState.store (false, std::memory_order_release);
+                    learnFinishRequested.store (false, std::memory_order_relaxed);
                 }
-                hasLearned.store (true, std::memory_order_release);
-                meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
-                meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
-
-                auto guard = alive;
-                juce::MessageManager::callAsync (
-                    [this, guard, params = pred.params, smartDuck = pred.smartDucking]
-                    {
-                        if (!guard->load (std::memory_order_acquire) || !learnApplying.load (std::memory_order_acquire))
-                            return;
-                        if (smartDuck)
-                        {
-                            if (auto* am = apvts.getParameter ("auto_makeup"))
-                            {
-                                am->beginChangeGesture();
-                                am->setValueNotifyingHost (0.0f);
-                                am->endChangeGesture();
-                            }
-                        }
-                        applyCompParamsToHost (params, true, true);
-                        learnApplying.store (false, std::memory_order_release);
-                        learningState.store (false, std::memory_order_release);
-                        waitingAudioState.store (false, std::memory_order_relaxed);
-                        sendChangeMessage();
-                    });
+                waitingAudioState.store (silentNow && !completeLearn, std::memory_order_relaxed);
+                learnProgressState.store (completeLearn ? 1.0f : (float) activeFrames / (float) kLearnFramesNeeded,
+                                          std::memory_order_relaxed);
             }
+        }
+
+        if (completeLearn && generation == learnGeneration.load (std::memory_order_acquire))
+        {
+            const auto feat = analyzer.computeLearnFeatures();
+            const auto selProfile = (justcomp::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0,
+                                                                          justcomp::kNumProfiles);
+            const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
+            const bool autoMakeup = pAutoMakeup->load (std::memory_order_relaxed) > 0.5f;
+            const bool extSc = pExtSc->load (std::memory_order_relaxed) > 0.5f;
+            const auto goal =
+                (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
+
+            auto pred = justcomp::AiEngine::predictSmartLearn (feat, selProfile, intensity, autoMakeup, extSc, goal);
+            justcomp::AiEngine::refineOnAudio (pred, intensity, autoMakeup, learnAudioPendingL.data(),
+                                               learnAudioPendingR.data(), learnAudioPendingL.size(), captureRate);
+            if (generation != learnGeneration.load (std::memory_order_acquire)) continue;
+            pred.params = justcomp::AiEngine::applyIntensity (pred, intensity, autoMakeup, goal);
+
+            const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
+            const auto source = pred.smartDucking ? juce::String ("Smart Duck")
+                                                 : juce::String (justcomp::profileName (pred.detectedProfile));
+            const auto summary = source + sep + justcomp::styleName (pred.params.style) + sep +
+                                 juce::String (feat.lufsIntegrated, 1) + " LUFS";
+            const auto explanation = juce::String (justcomp::AiEngine::explain (pred));
+            auto guard = alive;
+            juce::MessageManager::callAsync (
+                [this, guard, generation, pred, summary, explanation, rate = captureRate,
+                 left = std::move (learnAudioPendingL), right = std::move (learnAudioPendingR)] () mutable
+                {
+                    if (!guard->load (std::memory_order_acquire)) return;
+                    const juce::ScopedLock lock (learnLock);
+                    if (generation != learnGeneration.load (std::memory_order_relaxed)) return;
+
+                    {
+                        const juce::ScopedLock sl (stateLock);
+                        learnedPrediction = pred;
+                        learnAudioL.swap (left);
+                        learnAudioR.swap (right);
+                        learnAudioRate = rate;
+                        lastExplanation = explanation;
+                        lastSummary = summary;
+                        hasLearned.store (true, std::memory_order_release);
+                    }
+                    meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
+                    meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
+
+                    if (pred.smartDucking)
+                    {
+                        if (auto* am = apvts.getParameter ("auto_makeup"))
+                        {
+                            am->beginChangeGesture();
+                            am->setValueNotifyingHost (0.0f);
+                            am->endChangeGesture();
+                        }
+                    }
+                    applyCompParamsToHost (pred.params, true, true);
+                    if (generation == learnGeneration.load (std::memory_order_relaxed))
+                        learnApplying.store (false, std::memory_order_release);
+                    sendChangeMessage();
+                });
         }
 
         // Option C: Continuous Live Auto-Ride (~every 80 ms)
@@ -1510,6 +1551,7 @@ void justCompProcessor::applyStateXml (const juce::XmlElement& xml, bool snapDsp
     auto tree = juce::ValueTree::fromXml (xml);
     justcomp::sanitizeStateParameters (*this, tree);
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+    invalidateLearn();
     {
         const juce::ScopedLock sl (stateLock);
         restoreLearnedFromTree (tree, false);
@@ -1918,9 +1960,10 @@ void justCompProcessor::selectFactoryPreset (int index)
         }
     };
     // Don't let the intensity listener re-apply stale Smart Learn settings over the preset.
+    suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
+    invalidateLearn();
     undoManager.beginNewTransaction ("Load Preset");
     hasLearned.store (false, std::memory_order_release);
-    suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     for (const char* id : kPresetParamIds)
         setPlain (id, std::nullopt);
     for (const auto& [id, value] : presets[(size_t) index].values)

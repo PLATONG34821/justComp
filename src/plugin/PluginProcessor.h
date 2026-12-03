@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -167,6 +168,7 @@ public:
 
 private:
     void run() override;
+    void invalidateLearn();
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     justcomp::CompParams readBaseParams() const;
     bool applyReleaseSync (justcomp::CompParams& p, double bpm) const;
@@ -268,7 +270,9 @@ private:
     // Analyzer & AI state (owned by background thread, published via atomics)
     justcomp::FeatureAnalyzer analyzer;
     justcomp::AiEngine aiEngine;
-    std::atomic<bool> learnResetRequested{ false };
+    // Serializes session transitions and applying a result against preset/state loads.
+    juce::CriticalSection learnLock;
+    std::atomic<std::uint64_t> learnGeneration{ 0 };
     std::atomic<bool> learnFinishRequested{ false };
     std::atomic<bool> learningState{ false };
     std::atomic<bool> learnApplying{ false };
@@ -330,8 +334,8 @@ private:
     justcomp::AiPrediction learnedPrediction{};
     std::atomic<bool> hasLearned{ false };
     juce::String lastSummary, lastExplanation;
-    // Up to 15 s of the audio Smart Learn heard (analyzer thread writes while learning; stateLock once done)
-    std::vector<float> learnAudioL, learnAudioR, learnAudioPendingL, learnAudioPendingR;
+    // Up to 15 s of the audio committed with the learned prediction.
+    std::vector<float> learnAudioL, learnAudioR;
     double learnAudioRate = 48000.0;
     // Warning hysteresis (message thread)
     float warnGrAvg = 0.0f, warnGrMin = 0.0f, warnGrMax = 0.0f;

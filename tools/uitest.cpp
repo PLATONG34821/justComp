@@ -91,6 +91,90 @@ struct GrooveSynth
         }
     }
 };
+
+void checkLearnInterruption (int presetIndex)
+{
+    auto learner = std::make_unique<justCompProcessor>();
+    learner->prepareToPlay (48000.0, 512);
+    pumpMs (40);
+
+    GrooveSynth groove;
+    juce::AudioBuffer<float> audio (2, 512);
+    juce::MidiBuffer midi;
+    const auto feedUntilFinishIsAvailable = [&]
+    {
+        for (int i = 0; i < 400 && !learner->canFinishLearn(); ++i)
+        {
+            groove.fillBlock (audio, 0.9f);
+            learner->processBlock (audio, midi);
+            if (i % 16 == 15) pumpMs (20);
+        }
+        return waitFor ([&] { return learner->canFinishLearn(); });
+    };
+    const auto finishWithoutDispatch = [&]
+    {
+        learner->finishLearn();
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+        while (learner->getTelemetry().learnProgress < 1.0f && juce::Time::getMillisecondCounterHiRes() < deadline)
+            juce::Thread::sleep (2);
+        return learner->isLearning() && learner->getTelemetry().learnProgress == 1.0f;
+    };
+    const auto deEsserStillSet = [&]
+    {
+        return learner->presetName() == "De-Esser" &&
+               std::abs (learner->parameters().getRawParameterValue ("threshold")->load() + 32.0f) < 0.05f &&
+               learner->parameters().getRawParameterValue ("sc_bell_gain")->load() > 11.0f;
+    };
+
+    learner->startLearn();
+    const bool finishing = feedUntilFinishIsAvailable() && finishWithoutDispatch();
+    check (finishing, "Smart Learn begins applying before message dispatch");
+    if (!finishing) return;
+    learner->setCurrentProgram (presetIndex);
+    check (!learner->isLearning() && learner->getTelemetry().learnProgress == 0.0f,
+           "Loading a factory preset cancels an in-flight Learn");
+
+    // Feed another capture and dispatch messages so any result from before the preset load has run.
+    learner->startLearn();
+    const bool finishingAgain = feedUntilFinishIsAvailable() && finishWithoutDispatch();
+    check (finishingAgain && deEsserStillSet() && !learner->hasLearnedModel(),
+           "The old Learn result cannot replace the factory preset or its model");
+    if (!finishingAgain) return;
+
+    // The input meter reaches silence only after the worker has queued this result and gone back to reading audio.
+    for (int batch = 0; batch < 10 && learner->getTelemetry().inputLufs > -60.0f; ++batch)
+    {
+        for (int i = 0; i < 64; ++i)
+        {
+            audio.clear();
+            learner->processBlock (audio, midi);
+        }
+        juce::Thread::sleep (20);
+    }
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + 5000.0;
+    while (learner->getTelemetry().inputLufs > -60.0f && juce::Time::getMillisecondCounterHiRes() < deadline)
+        juce::Thread::sleep (2);
+    check (learner->getTelemetry().inputLufs <= -60.0f, "Analyzer resumes while its Learn result is queued");
+
+    learner->cancelLearn();
+    learner->startLearn();
+    pumpMs (40);
+    check (learner->isLearning() && !learner->hasLearnedModel() && !learner->canFinishLearn() && deEsserStillSet(),
+           "Cancel and restart discard the queued result and start a fresh capture");
+
+    const bool canFinish = feedUntilFinishIsAvailable();
+    learner->finishLearn();
+    check (canFinish && waitFor ([&] { return !learner->isLearning() && learner->hasLearnedModel(); }, 5000) &&
+               !deEsserStillSet(),
+           "Only the restarted Learn applies its result");
+
+    auto* intensity = learner->parameters().getParameter ("intensity");
+    intensity->setValueNotifyingHost (intensity->getValue() < 0.5f ? 1.0f : 0.25f);
+    learner->selectFactoryPreset (presetIndex);
+    pumpMs (40);
+    check (deEsserStillSet() && !learner->hasLearnedModel(),
+           "A queued Learn intensity update cannot overwrite a factory preset");
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -338,6 +422,7 @@ int main (int argc, char** argv)
                juce::roundToInt (proc->parameters().getRawParameterValue ("style")->load()) == 0 &&
                std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 32.0f) < 0.05f,
            "factory De-Esser preset (Clean, -32 dB, SC bell +12 dB) is not overwritten by the learned AI state");
+    if (deEssIdx > 0) checkLearnInterruption (deEssIdx);
     for (int b = 0; b < 60; ++b)
     {
         synth.fillBlock (block, 0.9f);
