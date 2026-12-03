@@ -39,9 +39,18 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__APPLE__)
+    #include <fcntl.h>
+    #include <spawn.h>
+    #include <sys/wait.h>
+    #include <unistd.h>
+extern char** environ;
+#endif
 
 namespace fs = std::filesystem;
 using namespace justcomp;
@@ -72,8 +81,10 @@ bool readWav (const fs::path& path, Stereo& out)
         if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&size), 4)) return false;
         if (std::memcmp (id, "fmt ", 4) == 0)
         {
+            if (size < 16 || size > (1u << 20)) return false;
             std::vector<char> fmt (size);
-            in.read (fmt.data(), size);
+            if (!in.read (fmt.data(), (std::streamsize) size)) return false;
+            if ((size & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
             std::memcpy (&format, fmt.data(), 2);
             std::memcpy (&channels, fmt.data() + 2, 2);
             std::memcpy (&rate, fmt.data() + 4, 4);
@@ -83,11 +94,14 @@ bool readWav (const fs::path& path, Stereo& out)
         }
         else if (std::memcmp (id, "data", 4) == 0)
         {
-            if (channels < 1 || channels > 2 || rate == 0 || !(format == 1 || format == 3)) return false;
             const int bytesPer = bits / 8;
+            if (channels < 1 || channels > 2 || rate == 0 || bytesPer <= 0 || !(format == 1 || format == 3) ||
+                size > (512u << 20))
+                return false;
             const std::size_t frames = size / (std::size_t) (bytesPer * channels);
             std::vector<unsigned char> raw (size);
-            in.read (reinterpret_cast<char*> (raw.data()), size);
+            if (!in.read (reinterpret_cast<char*> (raw.data()), (std::streamsize) size)) return false;
+            if ((size & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
             out.sampleRate = rate;
             out.left.resize (frames);
             out.right.resize (frames);
@@ -128,7 +142,7 @@ bool readWav (const fs::path& path, Stereo& out)
         }
         else
         {
-            in.seekg (size + (size & 1), std::ios::cur);
+            if (!in.seekg ((std::streamoff) ((std::uint64_t) size + (size & 1u)), std::ios::cur)) return false;
         }
     }
     return false;
@@ -238,22 +252,41 @@ int eval (const fs::path& csv, const std::string& wantSplit)
 
     while (std::getline (in, line))
     {
+        if (line.empty()) continue;
         // split,"song",stem,label,window_s,f0..f25  (song is quoted and may contain commas)
-        const auto q1 = line.find ('"'), q2 = line.find ('"', q1 + 1);
+        const auto q1 = line.find ('"');
+        if (q1 == std::string::npos || q1 < 1) continue;
+        const auto q2 = line.find ('"', q1 + 1);
+        if (q2 == std::string::npos || q2 + 2 > line.size()) continue;
         const std::string split = line.substr (0, q1 - 1);
         if (split != wantSplit) continue;
         std::stringstream rest (line.substr (q2 + 2));
         std::string tok;
-        std::getline (rest, tok, ','); // stem
-        std::getline (rest, tok, ',');
-        const int label = std::stoi (tok);
-        std::getline (rest, tok, ',');
-        const int windowS = std::stoi (tok);
+        int label = -1;
+        int windowS = 0;
         std::array<float, SignalFeatures::kDim> v{};
-        for (auto& x : v)
+        try
         {
-            std::getline (rest, tok, ',');
-            x = std::stof (tok);
+            if (!std::getline (rest, tok, ',')) continue; // stem
+            if (!std::getline (rest, tok, ',')) continue;
+            label = std::stoi (tok);
+            if (!std::getline (rest, tok, ',')) continue;
+            windowS = std::stoi (tok);
+            bool ok = true;
+            for (auto& x : v)
+            {
+                if (!std::getline (rest, tok, ','))
+                {
+                    ok = false;
+                    break;
+                }
+                x = std::stof (tok);
+            }
+            if (!ok) continue;
+        }
+        catch (const std::exception&)
+        {
+            continue;
         }
 
         const auto f = SignalFeatures::fromVector (v);
@@ -262,12 +295,14 @@ int eval (const fs::path& csv, const std::string& wantSplit)
         float conf = 0.0f;
         AiEngine::classify (f, top, conf);
         const int pred = (int) top - 1;
+        if (pred < 0 || pred >= kNumProfiles) continue;
         if (label < 0)
         {
             ++unlabelled[(std::size_t) pred];
             ++unlabelledTotal;
             continue;
         }
+        if (label >= kNumProfiles) continue;
         ++confusion[label][pred];
         ++total;
         auto& w = byWindow[windowS];
@@ -659,10 +694,12 @@ int rideTrain (const fs::path& root, const fs::path& header)
     std::printf ("test songs (%d stems):            section GR spread   output spread   loss\n", abs[0].n);
     const char* names[]{ "Auto-Ride off", "current", "trained" };
     for (int c = 0; c < 3; ++c)
+    {
+        const int denom = std::max (1, abs[(std::size_t) c].n);
         std::printf ("  %-14s                 %5.2f dB          %5.2f dB      %.3f\n", names[c],
-                     abs[(std::size_t) c].gr / abs[(std::size_t) c].n,
-                     abs[(std::size_t) c].out / abs[(std::size_t) c].n,
+                     abs[(std::size_t) c].gr / denom, abs[(std::size_t) c].out / denom,
                      c == 0 ? 1.0 : loss (relTest[(std::size_t) c - 1]));
+    }
 
     std::ofstream h (header);
     h << "#pragma once\n// Auto-Ride coefficients, tuned on real music by `justcomp_features ride-train` (MUSDB18-HQ, "
@@ -776,11 +813,29 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
                  {
                      const auto& j = jobs[i];
                      const auto wav = tmp / (std::to_string (i) + ".wav");
-                     // macOS afconvert decodes FLAC; shortcut: needs macOS, swap for a FLAC decoder to run elsewhere.
-                     const std::string cmd =
-                         "afconvert -f WAVE -d LEI16 '" + j.flac.string() + "' '" + wav.string() + "' 2>/dev/null";
                      Stereo audio;
-                     const bool ok = std::system (cmd.c_str()) == 0 && readWav (wav, audio);
+                     bool decoded = false;
+#if defined(__APPLE__)
+                     {
+                         const std::string srcPath = j.flac.string();
+                         const std::string dstPath = wav.string();
+                         const char* argv[] = { "afconvert", "-f", "WAVE", "-d", "LEI16", srcPath.c_str(),
+                                                dstPath.c_str(), nullptr };
+                         posix_spawn_file_actions_t fa;
+                         posix_spawn_file_actions_init (&fa);
+                         posix_spawn_file_actions_addopen (&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+                         posix_spawn_file_actions_addopen (&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+                         pid_t pid = 0;
+                         const int rc =
+                             posix_spawnp (&pid, "afconvert", &fa, nullptr, const_cast<char* const*> (argv), environ);
+                         posix_spawn_file_actions_destroy (&fa);
+                         int status = 0;
+                         if (rc == 0 && waitpid (pid, &status, 0) == pid && WIFEXITED (status) &&
+                             WEXITSTATUS (status) == 0)
+                             decoded = true;
+                     }
+#endif
+                     const bool ok = decoded && readWav (wav, audio);
                      fs::remove (wav);
                      if (ok)
                      {
