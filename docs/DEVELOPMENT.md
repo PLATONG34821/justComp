@@ -13,7 +13,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-The plug-ins are in `build/justComp_artefacts/Release/`, and are also installed for you:
+Set `-DJUSTCOMP_INSTALL_PLUGINS=OFF` if you don't want local builds installed into your plug-in folder. The plug-ins are in `build/justComp_artefacts/Release/`, and are also installed for you when enabled:
 
 - **macOS:** VST3 and AU in `~/Library/Audio/Plug-Ins/`. Local builds are ad-hoc signed, so they
   run on the machine that built them.
@@ -27,20 +27,23 @@ Every push is built and tested on macOS, Windows and Linux by GitHub Actions
 
 ```sh
 ./build/justcomp_selftest
-./build/justcomp_uitest_artefacts/Release/justcomp_uitest docs/screenshots
+JUSTCOMP_DATA_DIR=/tmp/justcomp-ui ./build/justcomp_uitest_artefacts/Release/justcomp_uitest docs/screenshots
+./build/justcomp_host_test_artefacts/Release/justcomp_host_test --vst3 build/justComp_artefacts/Release/VST3/justComp.vst3
 auval -v aumf Jc01 Cvtl
 pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio/Plug-Ins/VST3/justComp.vst3
 ```
 
-- `justcomp_selftest`: deterministic DSP and AI checks (gain computer, Clean / VCA / Opto / FET
-  topologies, 2x–16x Linear and Minimum-Phase oversampling, lookahead PDC, soft clipper, stereo link
-  and M/S routing, external sidechain and Smart Ducking, 4-band spectral taming, BS.1770-4 LUFS
-  auto-makeup, Smart Learn, Auto-Ride and a CPU benchmark).
+- `justcomp_selftest`: deterministic DSP and AI checks (gain computer, Clean / VCA / Opto / FET /
+  Mastering / Punch / Vari-Mu topologies, 2x–16x Linear and Minimum-Phase oversampling, lookahead
+  PDC, soft clipper, stereo link and M/S routing, external sidechain and Smart Ducking, 16-band
+  spectral taming, BS.1770-4 LUFS auto-makeup, Smart Learn, Auto-Ride and a CPU benchmark).
 - `justcomp_uitest`: runs the real plug-in processor and editor without a DAW, renders Retina PNGs
   (the README screenshots come from it), and verifies window geometry, oversampling PDC latency,
   Smart Learn (including silence gating, early Finish and full 15 s completion), Auto-Ride,
   factory and user presets, Undo / Redo, A/B slots, DAW state save/reload, warnings and version
   comparison.
+- `justcomp_host_test`: loads the built VST3 / AU through JUCE's real plug-in host (pass `--vst3`
+  for non-installed bundles, and set `JUSTCOMP_DATA_DIR` to isolate settings/caches from live runs).
 - `auval` (macOS) and [pluginval](https://github.com/Tracktion/pluginval) (strictness 10, all three
   OSes in CI) validate host integration, parameter thread safety, state restore and GUI handling.
 
@@ -48,8 +51,8 @@ pluginval --strictness-level 10 --validate-in-process --validate ~/Library/Audio
 
 ```
 src/core/      Real-time DSP, analyzer and embedded AI. Plain C++, no JUCE.
-  Compressor.*   dynamics engine: 5 modes, 4 styles, feedback detector, 5-band SC EQ,
-                 4-band TPT spectral taming, lookahead PDC, M/S routing, soft clipper,
+  Compressor.*   dynamics engine: 5 modes, 7 styles, feedback detector, 5-band SC EQ,
+                 16-band TPT spectral taming, lookahead PDC, M/S routing, soft clipper,
                  BS.1770-4 LUFS auto-makeup
   Oversampler.h  2x / 4x / 8x / 16x halfband oversampling (Linear FIR and Minimum-Phase IIR)
   Analyzer.*     26-feature audio analyzer (level, crest, transient, 8-band spectrum, tone)
@@ -218,7 +221,7 @@ song:
 
 - [JUCE](https://juce.com): AGPL-3.0 / commercial
 - [Inter](https://rsms.me/inter/) font (UI typeface, embedded): SIL Open Font License 1.1, see `resources/fonts/OFL-LICENSE.txt`
-- [Phosphor Icons](https://phosphoricons.com) (UI icons, path data in `src/plugin/ui/Theme.cpp`): MIT, see `resources/icons/PHOSPHOR-LICENSE.txt`
+- [Phosphor Icons](https://phosphoricons.com) (UI icons, path data in `src/plugin/ui/ThemeCore.cpp`): MIT, see `resources/icons/PHOSPHOR-LICENSE.txt`
 - [MUSDB18-HQ](https://zenodo.org/records/3338373) (training data for Smart Learn & Auto-Ride, not bundled): non-commercial use only
 - [Slakh2100](https://zenodo.org/records/4599666) (training data for Smart Learn, not bundled): CC BY 4.0
 

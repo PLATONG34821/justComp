@@ -1,16 +1,15 @@
 # justComp
 
 justComp is an open-source VST3 / AU compressor plug-in with a small AI built in. Play your track
-and press **Learn**: it listens to 15 seconds of audio, identifies what it's hearing (**vocals,
-drums, bass, full mix, guitar, keys, synth, strings or horns**), sets up the compressor, tests
-those settings on your audio, and tells you in one sentence what it chose and why. Everything runs
-on your computer, and nothing is uploaded.
+and press **Learn**: it listens to 15 seconds of audio, identifies what it's hearing (**12 sources:
+vocals, drums, bass, full mix, guitar, keys, synth, strings, horns, organ, pad or woodwinds**), sets
+up the compressor, tests those settings on your audio, and tells you in one sentence what it chose
+and why. Everything runs on your computer, and nothing is uploaded.
 
 <p align="center"><img src="docs/screenshots/3-learned-scope.png" width="600" alt="justComp on the Main page after Smart Learn"></p>
 
-justComp is part of the **just** family with [justStem](https://github.com/PLATONG34821/justStem),
-which splits a song into stems, finds its key, tempo and chords, and writes MIDI. In your DAW both
-are listed under **just**.
+justComp is part of the **just** family alongside [justEq](https://github.com/PLATONG34821/justEq)
+and [justStem](https://github.com/PLATONG34821/justStem). In your DAW all three are listed under **just**.
 
 ## Features
 
