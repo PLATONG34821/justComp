@@ -71,7 +71,7 @@ On headless Linux, prefix `justcomp_uitest`, `justcomp_host_test`, and `pluginva
 | `src/io/` | JUCE filesystem and network helpers: `SupportPaths.h` (`JUSTCOMP_DATA_DIR`, `JUSTCOMP_NO_UPDATE_CHECK`), `UpdateCheck.{h,cpp}` (once-a-day GitHub release tag check) |
 | `src/plugin/` | JUCE plug-in layer: `PluginProcessor.{h,cpp}` (APVTS parameters, lock-free FIFO to analyzer thread, warnings, 26 factory presets, Undo/Redo, A/B, state serialization), `PluginEditor.{h,cpp}` (900 × 566 window, 7 tabs: Main, Dynamics, Spectral, Sidechain, Color, Output, AI), `StateParameters.h`, and `ui/` (`ThemeCore`, `ThemeButtons`, `Theme`, `Widgets`, `TabButton`, `PresetMenu`, `ParameterText`) |
 | `tools/` | Unshipped test and dataset tools: `selftest.cpp`, `uitest.cpp`, `host_test.cpp`, `features.cpp`, `AnalyzerChecks.h`, `StateChecks.h`, `Check.h`, `UiTest.h` |
-| `scripts/` | Python standard-library training scripts: `train_model.py` (generates `src/core/ModelWeights.h`) and `relabel_slakh.py` (relabels older Slakh CSVs to 12 classes) |
+| `scripts/` | Python training and dataset scripts: `train_model.py` (generates `src/core/ModelWeights.h`) and `relabel_slakh.py` (relabels older Slakh CSVs to 12 classes) |
 | `resources/` | Embedded `Inter` font files (`resources/fonts/*.ttf`) and third-party license texts (`resources/fonts/OFL-LICENSE.txt`, `resources/icons/PHOSPHOR-LICENSE.txt`) |
 | `docs/` | This guide (`DEVELOPMENT.md`) and UI test screenshots (`screenshots/`) |
 | `cmake/` | Build and packaging helpers: `SuiteSetup.cmake` (JUCE 8.0.15 FetchContent, compiler policy), `SuiteTargets.cmake` (fonts & compile definitions), `Packaging.cmake` (macOS ad-hoc signing & local install) |
@@ -114,7 +114,7 @@ cmake --build build --target justcomp_features
 ./build/justcomp_features extract-slakh data/slakh/slakh2100_flac_redux data/slakh/meta data/slakh_features.csv
 
 # Optional: relabel older Slakh feature CSVs to the 12-class layout without re-decoding audio
-python3 scripts/relabel_slakh.py data/slakh/meta data/slakh_features.csv data/slakh_features12.csv
+uv run scripts/relabel_slakh.py data/slakh/meta data/slakh_features.csv data/slakh_features12.csv
 
 # Evaluate the compiled-in model on held-out test rows
 ./build/justcomp_features eval data/features.csv test

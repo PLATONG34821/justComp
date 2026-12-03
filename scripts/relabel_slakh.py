@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
+# /// script
+# dependencies = ["PyYAML==6.0.3"]
+# ///
 """
 Relabel Slakh2100 feature rows with justComp's 12 source classes, using each track's metadata.yaml, without
 re-extracting the audio (rows written by an older `justcomp_features extract-slakh` keep track + stem names).
 
-  python3 scripts/relabel_slakh.py data/slakh/meta data/slakh_features.csv data/slakh_features12.csv
+  uv run scripts/relabel_slakh.py data/slakh/meta data/slakh_features.csv data/slakh_features12.csv
 
 Labels (tools/features.cpp slakhLabel() writes the same ones on a fresh extraction):
   1 Drums, 2 Bass, 4 Guitar, 5 Keys (piano, mallets), 6 Synth (leads), 7 Strings, 8 Horns (brass),
   9 Organ, 10 Pad (synth pads), 11 Woodwinds (reed, pipe)
-Standard library only.
 """
 
 from __future__ import annotations
 import csv
 import pathlib
 import sys
+
+import yaml
 
 LABELS = {
     "Drums": 1, "Bass": 2, "Guitar": 4,
@@ -26,20 +30,17 @@ LABELS = {
 
 def read_meta(path: pathlib.Path) -> dict[str, str]:
     """stem name (S00..) -> inst_class, for rendered stems."""
-    out, stem, cls, rendered = {}, "", "", False
-    def flush():
-        if stem and rendered and cls:
-            out[stem] = cls
-    for line in path.read_text().splitlines():
-        if line.startswith("  S") and line.endswith(":") and len(line) > 4 and line[3].isdigit():
-            flush()
-            stem, cls, rendered = line[2:-1], "", False
-        elif "inst_class: " in line:
-            cls = line.split("inst_class: ", 1)[1].strip()
-        elif "audio_rendered: true" in line:
-            rendered = True
-    flush()
-    return out
+    try:
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except yaml.YAMLError as error:
+        print(f"Invalid Slakh metadata {path}: {error}", file=sys.stderr)
+        return {}
+    stems = data.get("stems") if isinstance(data, dict) else None
+    if not isinstance(stems, dict):
+        return {}
+    return {stem: meta["inst_class"] for stem, meta in stems.items()
+            if isinstance(stem, str) and isinstance(meta, dict)
+            and meta.get("audio_rendered") is True and isinstance(meta.get("inst_class"), str)}
 
 
 def main() -> None:
