@@ -117,8 +117,17 @@ target_link_libraries(justcomp_oversampling_bench PRIVATE juce::juce_dsp juce::j
 target_compile_definitions(justcomp_oversampling_bench PRIVATE JUCE_USE_CURL=0 JUSTCOMP_SIMD_FIR_AVAILABLE=1)
 
 # Real-data training pipeline: stems -> Smart Learn features (CSV), and scoring of the built-in model
+set(CSV_BUILD_TESTS OFF)
+set(CSV_BUILD_PROGRAMS OFF)
+set(CSV_NO_SIMD ON) # Keep the tool usable on x86 hosts without AVX2.
+FetchContent_Declare(csv-parser
+    URL https://codeload.github.com/vincentlaucsb/csv-parser/tar.gz/refs/tags/v5.6.0
+    URL_HASH SHA256=d13c8aaf7c850e0eb0e489e7fd9ccefd3db951e852ef0fc3a097f7528d375850
+    EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(csv-parser)
+
 add_executable(justcomp_features tools/features.cpp)
-target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_formats)
+target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_formats csv)
 target_compile_definitions(justcomp_features PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justcomp_features PRIVATE -Wall -Wextra)

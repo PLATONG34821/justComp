@@ -29,6 +29,8 @@
 
 #include "WavReader.h"
 
+#include <csv.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -83,6 +85,15 @@ bool readFlac (const fs::path& path, Stereo& out)
     if (reader->numChannels == 1) std::copy (out.left.begin(), out.left.end(), out.right.begin());
     out.sampleRate = reader->sampleRate;
     return true;
+}
+
+std::string featurePrefix (const std::string& split, const std::string& song, const std::string& stem, int label)
+{
+    std::ostringstream out;
+    csv::make_csv_writer (out).write_row (split, song, stem, label);
+    auto prefix = out.str();
+    prefix.resize (prefix.find_last_not_of ("\r\n") + 1);
+    return prefix;
 }
 
 // Cuts one stem into 5 s and 15 s windows of active audio (like Learn) and returns one CSV row per window.
@@ -160,9 +171,8 @@ int extract (const fs::path& root, const fs::path& outCsv, bool otherOnly = fals
                     std::fprintf (stderr, "skip %s/%s.wav\n", song.filename().string().c_str(), stem);
                     continue;
                 }
-                std::ostringstream prefix;
-                prefix << split << ",\"" << song.filename().string() << "\"," << stem << ',' << label;
-                for (const auto& row : windowRows (audio, prefix.str()))
+                const auto prefix = featurePrefix (split, song.filename().string(), stem, label);
+                for (const auto& row : windowRows (audio, prefix))
                 {
                     out << row << "\n";
                     ++rows;
@@ -179,52 +189,28 @@ int extract (const fs::path& root, const fs::path& outCsv, bool otherOnly = fals
 int eval (const fs::path& csv, const std::string& wantSplit)
 {
     std::ifstream in (csv);
-    std::string line;
-    std::getline (in, line); // header
+    if (!in)
+    {
+        std::fprintf (stderr, "Cannot read features: %s\n", csv.string().c_str());
+        return 1;
+    }
+    csv::CSVReader reader (in, csv::CSVFormat{});
     int confusion[kNumProfiles][kNumProfiles]{};
     std::array<int, kNumProfiles> unlabelled{}; // predictions for label -1 rows (MUSDB "other")
     int unlabelledTotal = 0;
     std::map<int, std::array<int, 2>> byWindow; // window_s -> {correct, total}
     int total = 0, correct = 0;
 
-    while (std::getline (in, line))
+    for (const auto& row : reader)
     {
-        if (line.empty()) continue;
-        // split,"song",stem,label,window_s,f0..f25  (song is quoted and may contain commas)
-        const auto q1 = line.find ('"');
-        if (q1 == std::string::npos || q1 < 1) continue;
-        const auto q2 = line.find ('"', q1 + 1);
-        if (q2 == std::string::npos || q2 + 2 > line.size()) continue;
-        const std::string split = line.substr (0, q1 - 1);
-        if (split != wantSplit) continue;
-        std::stringstream rest (line.substr (q2 + 2));
-        std::string tok;
-        int label = -1;
-        int windowS = 0;
+        constexpr std::size_t firstFeature = 5;
+        if (row.size() != firstFeature + SignalFeatures::kDim || row[0].get_sv() != wantSplit) continue;
+        int label = -1, windowS = 0;
+        if (!row[3].try_get (label) || !row[4].try_get (windowS)) continue;
+
         std::array<float, SignalFeatures::kDim> v{};
-        try
-        {
-            if (!std::getline (rest, tok, ',')) continue; // stem
-            if (!std::getline (rest, tok, ',')) continue;
-            label = std::stoi (tok);
-            if (!std::getline (rest, tok, ',')) continue;
-            windowS = std::stoi (tok);
-            bool ok = true;
-            for (auto& x : v)
-            {
-                if (!std::getline (rest, tok, ','))
-                {
-                    ok = false;
-                    break;
-                }
-                x = std::stof (tok);
-            }
-            if (!ok) continue;
-        }
-        catch (const std::exception&)
-        {
-            continue;
-        }
+        std::size_t column = firstFeature;
+        if (!std::all_of (v.begin(), v.end(), [&] (float& x) { return row[column++].try_get (x); })) continue;
 
         const auto f = SignalFeatures::fromVector (v);
 
@@ -751,7 +737,7 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
                      if (readFlac (j.flac, audio))
                      {
                          const auto lines = windowRows (
-                             audio, j.split + ",\"slakh_" + j.track + "\"," + j.stem + "," + std::to_string (j.label),
+                             audio, featurePrefix (j.split, "slakh_" + j.track, j.stem, j.label),
                              6);
                          const std::lock_guard<std::mutex> lk (mx);
                          for (const auto& l : lines)
