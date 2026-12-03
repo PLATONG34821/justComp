@@ -148,6 +148,13 @@ void checkLearnInterruption (int presetIndex)
             return false;
         });
     };
+    const auto dispatchQueuedMessages = []
+    {
+        // The sentinel runs after the Learn callbacks already queued by this point.
+        const auto dispatched = std::make_shared<bool> (false);
+        return juce::MessageManager::callAsync ([dispatched] { *dispatched = true; }) &&
+               waitFor ([&] { return *dispatched; }, 5000);
+    };
     const auto deEsserStillSet = [&]
     {
         return learner->presetName() == "De-Esser" &&
@@ -165,8 +172,7 @@ void checkLearnInterruption (int presetIndex)
 
     const bool resumedAfterPreset = waitForAnalyzerToResume();
     check (resumedAfterPreset, "Analyzer resumes after loading the preset");
-    pumpMs (40);
-    check (deEsserStillSet() && !learner->hasLearnedModel(),
+    check (dispatchQueuedMessages() && deEsserStillSet() && !learner->hasLearnedModel(),
            "The old Learn result cannot replace the factory preset or its model");
     if (!resumedAfterPreset) return;
 
@@ -181,8 +187,8 @@ void checkLearnInterruption (int presetIndex)
 
     learner->cancelLearn();
     learner->startLearn();
-    pumpMs (40);
-    check (learner->isLearning() && !learner->hasLearnedModel() && !learner->canFinishLearn() && deEsserStillSet(),
+    check (dispatchQueuedMessages() && learner->isLearning() && !learner->hasLearnedModel() &&
+               !learner->canFinishLearn() && deEsserStillSet(),
            "Cancel and restart discard the queued result and start a fresh capture");
 
     const bool canFinish = feedUntilFinishIsAvailable();
@@ -194,8 +200,7 @@ void checkLearnInterruption (int presetIndex)
     auto* intensity = learner->parameters().getParameter ("intensity");
     intensity->setValueNotifyingHost (intensity->getValue() < 0.5f ? 1.0f : 0.25f);
     learner->selectFactoryPreset (presetIndex);
-    pumpMs (40);
-    check (deEsserStillSet() && !learner->hasLearnedModel(),
+    check (dispatchQueuedMessages() && deEsserStillSet() && !learner->hasLearnedModel(),
            "A queued Learn intensity update cannot overwrite a factory preset");
 }
 } // namespace

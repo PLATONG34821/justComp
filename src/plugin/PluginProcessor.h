@@ -94,11 +94,11 @@ public:
     void finishLearn();
     bool canFinishLearn() const
     {
-        return learnProgressState.load (std::memory_order_relaxed) * kLearnFramesNeeded >= kLearnFramesMin;
+        return learnProgressState.load (std::memory_order_acquire) * kLearnFramesNeeded >= kLearnFramesMin;
     }
     bool isLearning() const
     {
-        return learningState.load (std::memory_order_relaxed) || learnApplying.load (std::memory_order_relaxed);
+        return learningState.load (std::memory_order_acquire) || learnApplying.load (std::memory_order_acquire);
     }
     bool hasLearnedModel() const { return hasLearned.load (std::memory_order_relaxed); }
     juce::String statusLine() const;

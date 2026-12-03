@@ -751,8 +751,8 @@ void justCompProcessor::startLearn()
         learnProgressState.store (0.0f, std::memory_order_relaxed);
         waitingAudioState.store (true, std::memory_order_relaxed);
         learnFinishRequested.store (false, std::memory_order_relaxed);
-        learnApplying.store (false, std::memory_order_release);
         learningState.store (true, std::memory_order_release);
+        learnApplying.store (false, std::memory_order_release);
         learnGeneration.fetch_add (1, std::memory_order_release);
     }
     notify();
@@ -1105,7 +1105,7 @@ void justCompProcessor::run()
                 }
                 waitingAudioState.store (silentNow && !completeLearn, std::memory_order_relaxed);
                 learnProgressState.store (completeLearn ? 1.0f : (float) activeFrames / (float) kLearnFramesNeeded,
-                                          std::memory_order_relaxed);
+                                          std::memory_order_release);
             }
         }
 
@@ -1253,7 +1253,7 @@ justCompProcessor::Telemetry justCompProcessor::getTelemetry() const
 
     t.learning = isLearning();
     t.waitingForAudio = waitingAudioState.load (std::memory_order_relaxed);
-    t.learnProgress = learnProgressState.load (std::memory_order_relaxed);
+    t.learnProgress = learnProgressState.load (std::memory_order_acquire);
 
     t.baseParams = readBaseParams();
     if (pAutoRide->load (std::memory_order_relaxed) > 0.5f && !t.baseParams.bypass)
