@@ -118,17 +118,16 @@ target_compile_definitions(justcomp_oversampling_bench PRIVATE JUCE_USE_CURL=0 J
 
 # Real-data training pipeline: stems -> Smart Learn features (CSV), and scoring of the built-in model
 add_executable(justcomp_features tools/features.cpp)
-target_link_libraries(justcomp_features PRIVATE justcomp_core)
+target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_formats)
+target_compile_definitions(justcomp_features PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justcomp_features PRIVATE -Wall -Wextra)
 endif()
 
 if(JUSTCOMP_USE_SIMD_FIR)
-    # The standalone core tools also need the JUCE core link symbols when they include its headers.
-    foreach(tool IN ITEMS justcomp_selftest justcomp_features)
-        target_link_libraries(${tool} PRIVATE juce::juce_core)
-        target_compile_definitions(${tool} PRIVATE JUCE_USE_CURL=0)
-    endforeach()
+    # The DSP self-test also needs the JUCE core link symbols when it includes SIMD headers.
+    target_link_libraries(justcomp_selftest PRIVATE juce::juce_core)
+    target_compile_definitions(justcomp_selftest PRIVATE JUCE_USE_CURL=0)
 endif()
 
 juce_add_console_app(justcomp_uitest PRODUCT_NAME "justcomp_uitest" NEEDS_CURL TRUE)

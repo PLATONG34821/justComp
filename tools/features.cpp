@@ -27,13 +27,14 @@
 #include "../src/core/AiEngine.h"
 #include "../src/core/Analyzer.h"
 
+#include "WavReader.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -66,86 +67,8 @@ struct Stereo
 // Minimal RIFF/WAVE reader: PCM 16/24/32-bit or IEEE float 32-bit, mono or stereo.
 bool readWav (const fs::path& path, Stereo& out)
 {
-    std::ifstream in (path, std::ios::binary);
-    if (!in) return false;
-    char riff[12];
-    if (!in.read (riff, 12) || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
-        return false;
-
-    std::uint16_t format = 0, channels = 0, bits = 0;
-    std::uint32_t rate = 0;
-    while (in)
-    {
-        char id[4];
-        std::uint32_t size = 0;
-        if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&size), 4)) return false;
-        if (std::memcmp (id, "fmt ", 4) == 0)
-        {
-            if (size < 16 || size > (1u << 20)) return false;
-            std::vector<char> fmt (size);
-            if (!in.read (fmt.data(), (std::streamsize) size)) return false;
-            if ((size & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-            std::memcpy (&format, fmt.data(), 2);
-            std::memcpy (&channels, fmt.data() + 2, 2);
-            std::memcpy (&rate, fmt.data() + 4, 4);
-            std::memcpy (&bits, fmt.data() + 14, 2);
-            if (format == 0xFFFE && size >= 26) // WAVE_FORMAT_EXTENSIBLE: real format is the sub-format's first 2 bytes
-                std::memcpy (&format, fmt.data() + 24, 2);
-        }
-        else if (std::memcmp (id, "data", 4) == 0)
-        {
-            const int bytesPer = bits / 8;
-            if (channels < 1 || channels > 2 || rate == 0 || bytesPer <= 0 || !(format == 1 || format == 3) ||
-                size > (512u << 20))
-                return false;
-            const std::size_t frames = size / (std::size_t) (bytesPer * channels);
-            std::vector<unsigned char> raw (size);
-            if (!in.read (reinterpret_cast<char*> (raw.data()), (std::streamsize) size)) return false;
-            if ((size & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-            out.sampleRate = rate;
-            out.left.resize (frames);
-            out.right.resize (frames);
-            auto sample = [&] (std::size_t idx) -> float
-            {
-                const unsigned char* p = raw.data() + idx * (std::size_t) bytesPer;
-                if (format == 3 && bits == 32)
-                {
-                    float f;
-                    std::memcpy (&f, p, 4);
-                    return f;
-                }
-                if (bits == 16)
-                {
-                    std::int16_t v;
-                    std::memcpy (&v, p, 2);
-                    return (float) v / 32768.0f;
-                }
-                if (bits == 24)
-                {
-                    std::int32_t v = (p[0] << 8) | (p[1] << 16) | (p[2] << 24);
-                    return (float) (v >> 8) / 8388608.0f;
-                }
-                if (bits == 32)
-                {
-                    std::int32_t v;
-                    std::memcpy (&v, p, 4);
-                    return (float) ((double) v / 2147483648.0);
-                }
-                return 0.0f;
-            };
-            for (std::size_t f = 0; f < frames; ++f)
-            {
-                out.left[f] = sample (f * channels);
-                out.right[f] = sample (f * channels + (channels - 1));
-            }
-            return true;
-        }
-        else
-        {
-            if (!in.seekg ((std::streamoff) ((std::uint64_t) size + (size & 1u)), std::ios::cur)) return false;
-        }
-    }
-    return false;
+    return tools::readWavFile (path, out.sampleRate, out.left, out.right,
+                               { .maxChannels = 2, .minSampleRate = 1.0, .maxSampleRate = 4294967295.0 });
 }
 
 // Cuts one stem into 5 s and 15 s windows of active audio (like Learn) and returns one CSV row per window.
