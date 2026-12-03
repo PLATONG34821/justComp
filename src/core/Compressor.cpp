@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <type_traits>
+#include <xsimd/xsimd.hpp>
 
 namespace justcomp
 {
@@ -65,19 +67,40 @@ constexpr float kTpCoeffs[4][12]{
     { 0.0001220703125f, -0.0029296875f, 0.0084228515625f, -0.0010986328125f, -0.0235595703125f, 0.12353515625f,
       0.90234375f, 0.0361328125f, -0.00830078125f, -0.0189208984375f, -0.0291748046875f, 0.001708984375f }
 };
+constexpr auto kMeterTaps = []
+{
+    std::array<std::array<float, 4>, 12> taps{};
+    for (std::size_t i = 0; i < taps.size(); ++i)
+        for (std::size_t phase = 0; phase < 4; ++phase)
+            taps[i][phase] = kTpCoeffs[phase][i];
+    return taps;
+}();
+
+template <std::size_t Taps, class Batch = xsimd::make_sized_batch_t<float, 4>>
+float interSamplePeak (const std::array<std::array<float, 4>, Taps>& taps, const float* newest) noexcept
+{
+    if constexpr (std::is_void_v<Batch>)
+    {
+        std::array<float, 4> sum{};
+        for (std::size_t i = 0; i < Taps; ++i)
+            for (std::size_t phase = 0; phase < 4; ++phase)
+                sum[phase] += taps[i][phase] * *(newest - i);
+        return std::max ({ std::fabs (sum[0]), std::fabs (sum[1]), std::fabs (sum[2]), std::fabs (sum[3]) });
+    }
+    else
+    {
+        Batch sum (0.0f);
+        for (std::size_t i = 0; i < Taps; ++i)
+            sum += Batch::load_unaligned (taps[i].data()) * Batch (*(newest - i));
+        return xsimd::reduce_max (xsimd::abs (sum));
+    }
+}
 } // namespace
 
 float Compressor::TruePeakChannel::processSample (float x) noexcept
 {
-    hist[(std::size_t) pos] = x;
-    float maxAbs = std::fabs (x);
-    for (int ph = 0; ph < 4; ++ph)
-    {
-        float acc = 0.0f;
-        for (int k = 0; k < 12; ++k)
-            acc += kTpCoeffs[ph][k] * hist[(std::size_t) ((pos + 12 - k) % 12)];
-        maxAbs = std::max (maxAbs, std::fabs (acc));
-    }
+    hist[(std::size_t) pos] = hist[(std::size_t) pos + 12] = x;
+    const float maxAbs = std::max (std::fabs (x), interSamplePeak (kMeterTaps, hist.data() + pos + 12));
     pos = (pos + 1) % 12;
     return maxAbs;
 }
@@ -431,21 +454,12 @@ namespace
 constexpr int kIspTaps = 16;
 struct IspTable
 {
-    float h[3][kIspTaps]{};
+    std::array<std::array<float, 4>, kIspTaps> h{};
     IspTable()
     {
         constexpr int W = kIspTaps;
         constexpr double beta = 6.5;
-        auto i0 = [] (double x)
-        {
-            double sum = 1.0, t = 1.0;
-            for (int k = 1; k < 40; ++k)
-            {
-                t *= 0.25 * x * x / (k * (double) k);
-                sum += t;
-            }
-            return sum;
-        };
+        const double norm = juce::dsp::SpecialFunctions::besselI0 (beta);
         for (int p = 1; p <= 3; ++p)
         {
             double sum = 0.0, raw[W];
@@ -454,11 +468,11 @@ struct IspTable
                 const double d = W / 2.0 - k - p / 4.0;
                 const double r = d / (W / 2.0);
                 raw[k] = std::sin (std::numbers::pi * d) / (std::numbers::pi * d) *
-                         i0 (beta * std::sqrt (std::max (0.0, 1.0 - r * r))) / i0 (beta);
+                         juce::dsp::SpecialFunctions::besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - r * r))) / norm;
                 sum += raw[k];
             }
             for (int k = 0; k < W; ++k)
-                h[p - 1][k] = (float) (raw[k] / sum);
+                h[(std::size_t) k][(std::size_t) (p - 1)] = (float) (raw[k] / sum);
         }
     }
 };
@@ -489,15 +503,8 @@ void Compressor::TruePeakLimiter::process (float* frame, int numCh, float ceilLi
     for (int ch = 0; ch < numCh; ++ch)
     {
         auto& h = hist[(std::size_t) ch];
-        h[(std::size_t) histPos] = frame[ch];
-        peak = std::max (peak, std::fabs (frame[ch]));
-        for (int p = 0; p < 3; ++p)
-        {
-            float acc = 0.0f;
-            for (int k = 0; k < kTaps; ++k)
-                acc += kIsp.h[p][k] * h[(std::size_t) ((histPos - k + kTaps) & (kTaps - 1))];
-            peak = std::max (peak, std::fabs (acc));
-        }
+        h[(std::size_t) histPos] = h[(std::size_t) histPos + kTaps] = frame[ch];
+        peak = std::max ({ peak, std::fabs (frame[ch]), interSamplePeak (kIsp.h, h.data() + histPos + kTaps) });
         delay[(std::size_t) ch][(std::size_t) pos] = frame[ch];
     }
     histPos = (histPos + 1) & (kTaps - 1);

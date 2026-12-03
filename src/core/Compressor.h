@@ -329,7 +329,7 @@ private:
     /** 4x ITU-R BS.1770-4 polyphase FIR true-peak detector (48 taps = 4 phases x 12 taps). */
     struct TruePeakChannel
     {
-        std::array<float, 12> hist{};
+        std::array<float, 24> hist{};
         int pos = 0;
         void reset()
         {
@@ -398,7 +398,7 @@ private:
     struct TruePeakLimiter
     {
         static constexpr int kTaps = 16, kSmooth = 8, kWindow = kSmooth + kTaps - 1, kRing = 32;
-        std::array<std::array<float, kTaps>, kMaxSurroundCh> hist{};
+        std::array<std::array<float, 2 * kTaps>, kMaxSurroundCh> hist{};
         int histPos = 0;
         std::array<std::array<float, kRing>, kMaxSurroundCh> delay{};
         std::array<float, kRing> req{};
