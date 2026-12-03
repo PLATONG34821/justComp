@@ -120,7 +120,7 @@ uv run scripts/relabel_slakh.py data/slakh/meta data/slakh_features.csv data/sla
 ./build/justcomp_features eval data/features.csv test
 
 # Retrain classifier + settings predictor -> src/core/ModelWeights.h (Python stdlib only, ~10 min)
-python3 scripts/train_model.py --data data/features.csv data/slakh_features.csv
+uv run scripts/train_model.py --data data/features.csv data/slakh_features.csv
 
 # Verify refineOnAudio on unseen song remainders, or tune Auto-Ride -> src/core/RideWeights.h
 ./build/justcomp_features learn-check data/musdb18hq

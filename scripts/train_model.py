@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
+# /// script
+# dependencies = ["torch==2.15.0"]
+# ///
 """
 Train justComp's embedded neural models and export `src/core/ModelWeights.h`.
 
-  python3 scripts/train_model.py --data data/features.csv data/slakh_features.csv   # real stems (tools/features.cpp)
-  python3 scripts/train_model.py                            # synthetic fallback
+  uv run scripts/train_model.py --data data/features.csv data/slakh_features.csv   # real stems (tools/features.cpp)
+  uv run scripts/train_model.py                            # synthetic fallback
 
-Standard library only. The classifier learns from real labelled stems when --data is given; the settings
+The classifier learns from real labelled stems when --data is given; the settings
 predictor learns the hand-written rules in rule_targets(), applied to real measured features.
   1. Source Classifier MLP:  26 features -> 64 (SiLU) -> 12 Softmax
      {Vocal, Drums, Bass, Bus, Guitar, Keys, Synth, Strings, Horns, Organ, Pad, Woodwinds}
@@ -19,6 +22,10 @@ import math
 import pathlib
 import random
 
+import torch
+from torch import nn
+from torch.nn import functional as F
+
 FEAT_DIM = 26   # SignalFeatures::toVector(): 14 base + 8 octave-band shape + flux, zcr mean/spread, modulation
 BASE_DIM = 14   # the settings predictor (and its rules) use only these
 NUM_CLASSES = 12  # 0 Vocal, 1 Drums, 2 Bass, 3 Bus, 4 Guitar, 5 Keys, 6 Synth, 7 Strings, 8 Horns, 9 Organ, 10 Pad, 11 Woodwinds
@@ -31,31 +38,6 @@ REG_OUT = 14
 
 def clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else (hi if v > hi else v)
-
-
-def silu(x: float) -> float:
-    if x < -20.0:
-        return 0.0
-    if x > 20.0:
-        return x
-    return x / (1.0 + math.exp(-x))
-
-
-def d_silu(x: float) -> float:
-    if x < -20.0:
-        return 0.0
-    if x > 20.0:
-        return 1.0
-    s = 1.0 / (1.0 + math.exp(-x))
-    return s * (1.0 + x * (1.0 - s))
-
-
-def sigmoid(x: float) -> float:
-    if x < -20.0:
-        return 0.0
-    if x > 20.0:
-        return 1.0
-    return 1.0 / (1.0 + math.exp(-x))
 
 
 def rule_targets(cls: int, feats: list[float]) -> list[float]:
@@ -336,28 +318,30 @@ def load_real(csv_paths: list[pathlib.Path], rng: random.Random) -> tuple[list, 
     return train, test
 
 
-class AdamParam:
-    def __init__(self, n: int, scale: float, rng: random.Random):
-        self.v = [rng.gauss(0.0, scale) for _ in range(n)]
-        self.g = [0.0] * n
-        self.m = [0.0] * n
-        self.s = [0.0] * n
+def make_network(
+    widths: tuple[int, ...], rng: random.Random, *, regressor: bool = False
+) -> tuple[nn.Sequential, list[nn.Linear]]:
+    layers = []
+    for i, (n_in, n_out) in enumerate(zip(widths, widths[1:])):
+        layer = nn.Linear(n_in, n_out, dtype=torch.float64)
+        # Retain the seeded initializer and its draw order for reproducible training.
+        scale = math.sqrt((1.0 if regressor and i == len(widths) - 2 else 2.0) / n_in)
+        with torch.no_grad():
+            layer.weight.copy_(torch.tensor([rng.gauss(0.0, scale) for _ in range(n_in * n_out)],
+                                            dtype=torch.float64).reshape_as(layer.weight))
+            layer.bias.copy_(torch.tensor([rng.gauss(0.0, 0.0) for _ in range(n_out)], dtype=torch.float64))
+        layers.append(layer)
+    modules = [module for layer in layers[:-1] for module in (layer, nn.SiLU())] + [layers[-1]]
+    if regressor:
+        modules.append(nn.Sigmoid())
+    return nn.Sequential(*modules), layers
 
-    def zero_grad(self) -> None:
-        for i in range(len(self.g)):
-            self.g[i] = 0.0
 
-    def step(self, lr: float, step_num: int, inv_batch: float) -> None:
-        b1, b2, eps = 0.9, 0.999, 1e-8
-        bc1 = 1.0 - (b1 ** step_num)
-        bc2 = 1.0 - (b2 ** step_num)
-        for i in range(len(self.v)):
-            grad = self.g[i] * inv_batch
-            self.m[i] = b1 * self.m[i] + (1.0 - b1) * grad
-            self.s[i] = b2 * self.s[i] + (1.0 - b2) * (grad * grad)
-            m_hat = self.m[i] / bc1
-            s_hat = self.s[i] / bc2
-            self.v[i] -= lr * m_hat / (math.sqrt(s_hat) + eps)
+def train_batch(optimizer: torch.optim.Adam, loss: torch.Tensor, learning_rate: float) -> None:
+    optimizer.param_groups[0]["lr"] = learning_rate
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    optimizer.step()
 
 
 def fmt_array(name: str, vals: list[float]) -> str:
@@ -376,6 +360,7 @@ def main() -> None:
     parser.add_argument("--data", type=pathlib.Path, nargs="+",
                         help="features CSV from `justcomp_features extract` (real stems); omit for the synthetic fallback")
     args = parser.parse_args()
+    torch.set_num_threads(1)  # These small CPU batches do not benefit from a threaded BLAS.
     rng = random.Random(42)
 
     if args.data:
@@ -387,6 +372,8 @@ def main() -> None:
         train_raw = [sample_example(rng, i % 4) for i in range(2400)]
         val_raw = [sample_example(rng, i % 4) for i in range(400)]
         cls_steps, reg_steps = 350, 800
+    if not train_raw or not val_raw:
+        parser.error("Training and validation datasets must both contain labelled rows.")
     rng.shuffle(train_raw)
 
     feat_mean = [0.0] * FEAT_DIM
@@ -412,13 +399,9 @@ def main() -> None:
 
     train_data = norm_set(train_raw)
     val_data = norm_set(val_raw)
-    if not val_data:
-        raise RuntimeError("Validation dataset is empty; cannot evaluate or export weights.")
 
-    cls_w1 = AdamParam(CLS_H * FEAT_DIM, math.sqrt(2.0 / FEAT_DIM), rng)
-    cls_b1 = AdamParam(CLS_H, 0.0, rng)
-    cls_w2 = AdamParam(NUM_CLASSES * CLS_H, math.sqrt(2.0 / CLS_H), rng)
-    cls_b2 = AdamParam(NUM_CLASSES, 0.0, rng)
+    classifier, cls_layers = make_network((FEAT_DIM, CLS_H, NUM_CLASSES), rng)
+    cls_optimizer = torch.optim.Adam(classifier.parameters(), foreach=False)
 
     # Class-balanced batches: real data has many more mixture/vocal windows than bass ones.
     by_class = [[ex for ex in train_data if ex[1] == c] for c in range(NUM_CLASSES)]
@@ -427,66 +410,17 @@ def main() -> None:
 
     batch_size = 60  # 5 per class
     for step in range(1, cls_steps + 1):
-        cls_w1.zero_grad(); cls_b1.zero_grad(); cls_w2.zero_grad(); cls_b2.zero_grad()
-        batch = balanced_batch(batch_size)
-        if not batch:
-            raise RuntimeError("Training batch is empty.")
-        for z, y, *_ in batch:
-            a1 = [0.0] * CLS_H
-            h1 = [0.0] * CLS_H
-            for o in range(CLS_H):
-                acc = cls_b1.v[o]
-                row = o * FEAT_DIM
-                for i in range(FEAT_DIM):
-                    acc += cls_w1.v[row + i] * z[i]
-                a1[o] = acc
-                h1[o] = silu(acc)
+        z, y, _, _ = zip(*balanced_batch(batch_size))
+        logits = classifier(torch.tensor(z, dtype=torch.float64))
+        loss = F.cross_entropy(logits, torch.tensor(y))
+        train_batch(cls_optimizer, loss, 0.012 if step < int(cls_steps * 0.63) else 0.004)
 
-            logits = [0.0] * NUM_CLASSES
-            for c in range(NUM_CLASSES):
-                acc = cls_b2.v[c]
-                row = c * CLS_H
-                for i in range(CLS_H):
-                    acc += cls_w2.v[row + i] * h1[i]
-                logits[c] = acc
-
-            m_log = max(logits)
-            exps = [math.exp(l - m_log) for l in logits]
-            s_exp = sum(exps)
-            probs = [e / s_exp for e in exps]
-
-            dh1 = [0.0] * CLS_H
-            for c in range(NUM_CLASSES):
-                dl = probs[c] - (1.0 if c == y else 0.0)
-                cls_b2.g[c] += dl
-                row = c * CLS_H
-                for i in range(CLS_H):
-                    cls_w2.g[row + i] += dl * h1[i]
-                    dh1[i] += dl * cls_w2.v[row + i]
-
-            for o in range(CLS_H):
-                da = dh1[o] * d_silu(a1[o])
-                cls_b1.g[o] += da
-                row = o * FEAT_DIM
-                for i in range(FEAT_DIM):
-                    cls_w1.g[row + i] += da * z[i]
-
-        lr = 0.012 if step < int(cls_steps * 0.63) else 0.004
-        for p in (cls_w1, cls_b1, cls_w2, cls_b2):
-            p.step(lr, step, 1.0 / len(batch))
-
-    def predict_probs(z: list[float]) -> list[float]:
-        h1 = [silu(cls_b1.v[o] + sum(cls_w1.v[o * FEAT_DIM + i] * z[i] for i in range(FEAT_DIM))) for o in range(CLS_H)]
-        logits = [cls_b2.v[c] + sum(cls_w2.v[c * CLS_H + i] * h1[i] for i in range(CLS_H)) for c in range(NUM_CLASSES)]
-        m_log = max(logits)
-        exps = [math.exp(l - m_log) for l in logits]
-        s_exp = sum(exps)
-        return [e / s_exp for e in exps]
-
+    val_z, val_labels, val_targets, _ = zip(*val_data)
+    with torch.no_grad():
+        predictions = classifier(torch.tensor(val_z, dtype=torch.float64)).argmax(dim=1).tolist()
     confusion = [[0] * NUM_CLASSES for _ in range(NUM_CLASSES)]
-    for z, y, *_ in val_data:
-        p = predict_probs(z)
-        confusion[y][max(range(NUM_CLASSES), key=lambda c: p[c])] += 1
+    for label, prediction in zip(val_labels, predictions):
+        confusion[label][prediction] += 1
     correct = sum(confusion[c][c] for c in range(NUM_CLASSES))
     print(f"Classifier validation accuracy: {correct}/{len(val_data)} ({100.0 * correct / len(val_data):.1f}%)")
     names = ["Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns", "Organ", "Pad", "Wind"]
@@ -494,96 +428,33 @@ def main() -> None:
     for c in range(NUM_CLASSES):
         print(f"  {names[c]:<12}" + "".join(f"{v:>8}" for v in confusion[c]))
 
-    reg_w1 = AdamParam(REG_H1 * REG_IN, math.sqrt(2.0 / REG_IN), rng)
-    reg_b1 = AdamParam(REG_H1, 0.0, rng)
-    reg_w2 = AdamParam(REG_H2 * REG_H1, math.sqrt(2.0 / REG_H1), rng)
-    reg_b2 = AdamParam(REG_H2, 0.0, rng)
-    reg_w3 = AdamParam(REG_OUT * REG_H2, math.sqrt(1.0 / REG_H2), rng)
-    reg_b3 = AdamParam(REG_OUT, 0.0, rng)
+    regressor, reg_layers = make_network((REG_IN, REG_H1, REG_H2, REG_OUT), rng, regressor=True)
+    reg_optimizer = torch.optim.Adam(regressor.parameters(), foreach=False)
 
     for step in range(1, reg_steps + 1):
-        for p in (reg_w1, reg_b1, reg_w2, reg_b2, reg_w3, reg_b3):
-            p.zero_grad()
         batch = balanced_batch(batch_size)
-        if not batch:
-            raise RuntimeError("Training batch is empty.")
-        for z, y, targets, raw_feats in batch:
-            r_draw = rng.random()
-            if r_draw < 0.30:
-                # Manual profile override on any signal: teach regressor to obey explicit profile choice cleanly.
-                y_eff = rng.randrange(NUM_CLASSES)
-                cond = [1.0 if c == y_eff else 0.0 for c in range(NUM_CLASSES)]
-                tgt = rule_targets(y_eff, raw_feats)
-            elif r_draw < 0.65:
-                cond = [1.0 if c == y else 0.0 for c in range(NUM_CLASSES)]
-                tgt = targets
-            else:
-                cond = predict_probs(z)
-                tgt = targets
-            x = z[:BASE_DIM] + cond
+        with torch.no_grad():
+            probs = classifier(torch.tensor([z for z, *_ in batch], dtype=torch.float64)).softmax(dim=1).tolist()
+        inputs, targets = [], []
+        for (z, y, target, raw_feats), predicted in zip(batch, probs):
+            draw = rng.random()
+            if draw < 0.30:
+                # Train on explicit profile overrides as well as the classifier's predictions.
+                y = rng.randrange(NUM_CLASSES)
+                target = rule_targets(y, raw_feats)
+            condition = [float(c == y) for c in range(NUM_CLASSES)] if draw < 0.65 else predicted
+            inputs.append(z[:BASE_DIM] + condition)
+            targets.append(target)
 
-            a1 = [0.0] * REG_H1
-            h1 = [0.0] * REG_H1
-            for o in range(REG_H1):
-                acc = reg_b1.v[o]
-                row = o * REG_IN
-                for i in range(REG_IN):
-                    acc += reg_w1.v[row + i] * x[i]
-                a1[o] = acc
-                h1[o] = silu(acc)
+        outputs = regressor(torch.tensor(inputs, dtype=torch.float64))
+        # The original gradient is per example, summed over output features.
+        loss = F.mse_loss(outputs, torch.tensor(targets, dtype=torch.float64), reduction="sum") / (2 * len(batch))
+        train_batch(reg_optimizer, loss, 0.010 if step < int(reg_steps * 0.67) else 0.003)
 
-            a2 = [0.0] * REG_H2
-            h2 = [0.0] * REG_H2
-            for o in range(REG_H2):
-                acc = reg_b2.v[o]
-                row = o * REG_H1
-                for i in range(REG_H1):
-                    acc += reg_w2.v[row + i] * h1[i]
-                a2[o] = acc
-                h2[o] = silu(acc)
-
-            dh2 = [0.0] * REG_H2
-            for o in range(REG_OUT):
-                acc = reg_b3.v[o]
-                row = o * REG_H2
-                for i in range(REG_H2):
-                    acc += reg_w3.v[row + i] * h2[i]
-                pred = sigmoid(acc)
-                da3 = (pred - tgt[o]) * pred * (1.0 - pred)
-                reg_b3.g[o] += da3
-                for i in range(REG_H2):
-                    reg_w3.g[row + i] += da3 * h2[i]
-                    dh2[i] += da3 * reg_w3.v[row + i]
-
-            dh1 = [0.0] * REG_H1
-            for o in range(REG_H2):
-                da2 = dh2[o] * d_silu(a2[o])
-                reg_b2.g[o] += da2
-                row = o * REG_H1
-                for i in range(REG_H1):
-                    reg_w2.g[row + i] += da2 * h1[i]
-                    dh1[i] += da2 * reg_w2.v[row + i]
-
-            for o in range(REG_H1):
-                da1 = dh1[o] * d_silu(a1[o])
-                reg_b1.g[o] += da1
-                row = o * REG_IN
-                for i in range(REG_IN):
-                    reg_w1.g[row + i] += da1 * x[i]
-
-        lr = 0.010 if step < int(reg_steps * 0.67) else 0.003
-        for p in (reg_w1, reg_b1, reg_w2, reg_b2, reg_w3, reg_b3):
-            p.step(lr, step, 1.0 / len(batch))
-
-    se_sum = 0.0
-    for z, y, targets, _ in val_data:
-        x = z[:BASE_DIM] + [1.0 if c == y else 0.0 for c in range(NUM_CLASSES)]
-        h1 = [silu(reg_b1.v[o] + sum(reg_w1.v[o * REG_IN + i] * x[i] for i in range(REG_IN))) for o in range(REG_H1)]
-        h2 = [silu(reg_b2.v[o] + sum(reg_w2.v[o * REG_H1 + i] * h1[i] for i in range(REG_H1))) for o in range(REG_H2)]
-        preds = [sigmoid(reg_b3.v[o] + sum(reg_w3.v[o * REG_H2 + i] * h2[i] for i in range(REG_H2))) for o in range(REG_OUT)]
-        for o in range(REG_OUT):
-            se_sum += (preds[o] - targets[o]) ** 2
-    rmse = math.sqrt(se_sum / (len(val_data) * REG_OUT))
+    with torch.no_grad():
+        val_inputs = [z[:BASE_DIM] + [float(c == y) for c in range(NUM_CLASSES)] for z, y in zip(val_z, val_labels)]
+        outputs = regressor(torch.tensor(val_inputs, dtype=torch.float64))
+        rmse = F.mse_loss(outputs, torch.tensor(val_targets, dtype=torch.float64)).sqrt().item()
     print(f"Regressor validation RMSE (0..1 scale, {REG_OUT} targets): {rmse:.4f}")
 
     out_path = pathlib.Path(__file__).resolve().parent.parent / "src" / "core" / "ModelWeights.h"
@@ -603,16 +474,10 @@ def main() -> None:
         f"constexpr int kRegOut = {REG_OUT};\n\n"
         + fmt_array("kFeatMean", feat_mean) + "\n"
         + fmt_array("kFeatStd", feat_std) + "\n"
-        + fmt_array("kClsW1", cls_w1.v) + "\n"
-        + fmt_array("kClsB1", cls_b1.v) + "\n"
-        + fmt_array("kClsW2", cls_w2.v) + "\n"
-        + fmt_array("kClsB2", cls_b2.v) + "\n"
-        + fmt_array("kRegW1", reg_w1.v) + "\n"
-        + fmt_array("kRegB1", reg_b1.v) + "\n"
-        + fmt_array("kRegW2", reg_w2.v) + "\n"
-        + fmt_array("kRegB2", reg_b2.v) + "\n"
-        + fmt_array("kRegW3", reg_w3.v) + "\n"
-        + fmt_array("kRegB3", reg_b3.v)
+        + "\n".join(fmt_array(f"k{kind}{name}{i}", tensor.detach().flatten().tolist())
+                  for kind, layers in (("Cls", cls_layers), ("Reg", reg_layers))
+                  for i, layer in enumerate(layers, start=1)
+                  for name, tensor in (("W", layer.weight), ("B", layer.bias)))
         + "} // namespace justcomp::model\n"
     )
     out_path.write_text(header, encoding="utf-8")
