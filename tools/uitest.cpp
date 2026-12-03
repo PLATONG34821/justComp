@@ -10,11 +10,15 @@ using namespace justtest;
 #include "../src/io/SupportPaths.h"
 
 #include "Check.h"
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <numbers>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace
@@ -90,6 +94,37 @@ struct GrooveSynth
             if (r != nullptr) r[i] = (float) ((vR + pad * 0.85) * gainScale);
         }
     }
+};
+
+struct LearnHostListener final : juce::AudioProcessorParameter::Listener
+{
+    std::function<void()> onBeginGesture, onValueChanged;
+
+    void parameterGestureChanged (int, bool starting) override
+    {
+        if (starting)
+            if (auto action = std::exchange (onBeginGesture, {})) action();
+    }
+
+    void parameterValueChanged (int, float) override
+    {
+        if (auto action = std::exchange (onValueChanged, {})) action();
+    }
+};
+
+struct HostParameterValue final : juce::AudioProcessorListener
+{
+    explicit HostParameterValue (int index) : parameterIndex (index) {}
+
+    void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int index, float value) override
+    {
+        if (index == parameterIndex) lastValue = value;
+    }
+
+    const int parameterIndex;
+    float lastValue = -1.0f;
 };
 
 void checkLearnInterruption (int presetIndex)
@@ -202,6 +237,69 @@ void checkLearnInterruption (int presetIndex)
     learner->selectFactoryPreset (presetIndex);
     check (dispatchQueuedMessages() && deEsserStillSet() && !learner->hasLearnedModel(),
            "A queued Learn intensity update cannot overwrite a factory preset");
+
+    juce::MemoryBlock presetState;
+    learner->getStateInformation (presetState);
+
+    learner->startLearn();
+    const bool finishingWithBacklog = feedUntilFinishIsAvailable() && finishWithoutDispatch();
+    check (finishingWithBacklog, "Smart Learn is applying before testing the FIFO boundary");
+    if (!finishingWithBacklog) return;
+    for (int i = 0; i < 12; ++i) feedAudio (false);
+    learner->cancelLearn();
+    learner->startLearn();
+    check (waitForAnalyzerToResume() && dispatchQueuedMessages() &&
+               learner->getTelemetry().learnProgress == 0.0f && !learner->hasLearnedModel(),
+           "Samples submitted before restarting Learn cannot advance the new capture");
+
+    if (!feedUntilFinishIsAvailable())
+    {
+        check (false, "The restarted capture collects enough new audio");
+        return;
+    }
+
+    auto& threshold = *learner->parameters().getParameter ("threshold");
+    LearnHostListener host;
+    HostParameterValue reportedThreshold (threshold.getParameterIndex());
+    learner->juce::AudioProcessor::addListener (&reportedThreshold);
+    host.onValueChanged = [&] { learner->selectFactoryPreset (presetIndex); };
+    threshold.addListener (&host);
+    learner->finishLearn();
+    check (waitFor ([&] { return !learner->isLearning(); }, 5000) && !host.onValueChanged &&
+               deEsserStillSet() && !learner->hasLearnedModel(),
+           "A preset loaded inside a parameter callback wins over the rest of Smart Learn");
+    check (juce::approximatelyEqual (reportedThreshold.lastValue, threshold.getValue()),
+           "The final threshold sent to the host matches the reentrant preset");
+    threshold.removeListener (&host);
+    learner->juce::AudioProcessor::removeListener (&reportedThreshold);
+
+    learner->startLearn();
+    if (!feedUntilFinishIsAvailable())
+    {
+        check (false, "Learn can capture again after a reentrant preset load");
+        return;
+    }
+
+    std::thread restoreThread;
+    std::promise<void> restored;
+    auto restoreDone = restored.get_future();
+    bool restoredWhileInGesture = false;
+    host.onBeginGesture = [&]
+    {
+        restoreThread = std::thread ([&]
+        {
+            learner->setStateInformation (presetState.getData(), (int) presetState.getSize());
+            restored.set_value();
+        });
+        restoredWhileInGesture = restoreDone.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
+    };
+    threshold.addListener (&host);
+    learner->finishLearn();
+    const bool finishedRestoring = waitFor ([&] { return !learner->isLearning(); }, 5000);
+    if (restoreThread.joinable()) restoreThread.join();
+    threshold.removeListener (&host);
+    check (finishedRestoring && restoredWhileInGesture && deEsserStillSet() && !learner->hasLearnedModel(),
+           "A host can restore state on another thread while handling a Learn gesture");
 }
 } // namespace
 

@@ -618,6 +618,8 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const float srcGain = (useMidiSc || useExtSc) ? 1.0f : std::pow (10.0f, base.inputGainDb * 0.05f);
         int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
         audioFifo.prepareToWrite (n, s1, n1, s2, n2);
+        // Reserve stream positions before copying so Start can exclude a block already being written.
+        fifoWritePosition.fetch_add ((std::uint64_t) (n1 + n2), std::memory_order_release);
         for (int i = 0; i < n1; ++i)
         {
             fifoL[(std::size_t) (s1 + i)] = srcL[i] * srcGain;
@@ -748,6 +750,7 @@ void justCompProcessor::startLearn()
 {
     {
         const juce::ScopedLock lock (learnLock);
+        learnStartPosition.store (fifoWritePosition.load (std::memory_order_acquire), std::memory_order_relaxed);
         learnProgressState.store (0.0f, std::memory_order_relaxed);
         waitingAudioState.store (true, std::memory_order_relaxed);
         learnFinishRequested.store (false, std::memory_order_relaxed);
@@ -827,11 +830,7 @@ void justCompProcessor::toggleAbSlot()
             {
                 const float norm = rp->convertTo0to1 ((float) child.getProperty ("value"));
                 if (std::abs (rp->getValue() - norm) > 1.0e-6f)
-                {
-                    rp->beginChangeGesture();
-                    rp->setValueNotifyingHost (norm);
-                    rp->endChangeGesture();
-                }
+                    setParameterWithGesture (*rp, norm);
             }
     suppressIntensityCallback.fetch_sub (1, std::memory_order_acq_rel);
     sendChangeMessage();
@@ -843,21 +842,68 @@ void justCompProcessor::copyAbSlot()
     sendChangeMessage();
 }
 
-void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp, bool resetNeutral)
+void justCompProcessor::setParameterWithGesture (juce::RangedAudioParameter& param, float normalized)
 {
+    // A host can load a preset from inside a Learn parameter's gesture or value callback.
+    const bool hasGesture = activeLearnGesture.load (std::memory_order_acquire) == &param;
+    if (!hasGesture) param.beginChangeGesture();
+    param.setValueNotifyingHost (normalized);
+    if (!hasGesture) param.endChangeGesture();
+}
+
+void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p,
+                                               std::optional<std::uint64_t> generation, bool resetNeutral,
+                                               bool smartDucking)
+{
+    const auto isCurrent = [&]
+    {
+        return !generation || (*generation == learnGeneration.load (std::memory_order_acquire) &&
+                               suppressIntensityCallback.load (std::memory_order_acquire) == 0);
+    };
+    if (!isCurrent()) return;
     if (resetNeutral) undoManager.beginNewTransaction ("Smart Learn");
 
-    auto setParam = [this] (const char* id, float plainValue)
+    const auto setParam = [&] (const char* id, float plainValue)
     {
+        if (!isCurrent()) return;
         if (auto* param = apvts.getParameter (id))
         {
             const float norm = param->convertTo0to1 (plainValue);
-            param->beginChangeGesture();
-            param->setValueNotifyingHost (norm);
-            param->endChangeGesture();
+            if (!generation)
+            {
+                setParameterWithGesture (*param, norm);
+                return;
+            }
+
+            const auto previous = activeLearnGesture.exchange (param, std::memory_order_acq_rel);
+            const bool ownGesture = previous != param;
+            if (ownGesture) param->beginChangeGesture();
+            bool wroteValue = false;
+            {
+                const juce::ScopedLock lock (learnLock);
+                if (isCurrent())
+                {
+                    // The plain JUCE parameters used by this processor only store the value here.
+                    // Serialize the write with invalidation, then let JUCE notify listeners outside the lock.
+                    param->setValue (norm);
+                    wroteValue = true;
+                }
+            }
+            if (wroteValue)
+            {
+                const auto notifiedValue = param->getValue();
+                param->sendValueChangedMessageToListeners (notifiedValue);
+                // A reentrant preset load can change the parameter before all listeners have seen this event.
+                const auto currentValue = param->getValue();
+                if (!isCurrent() && !juce::approximatelyEqual (currentValue, notifiedValue))
+                    param->sendValueChangedMessageToListeners (currentValue);
+            }
+            if (ownGesture) param->endChangeGesture();
+            activeLearnGesture.store (previous, std::memory_order_release);
         }
     };
 
+    if (smartDucking) setParam ("auto_makeup", 0.0f);
     setParam ("threshold", p.thresholdDb);
     setParam ("ratio", p.ratio);
     setParam ("attack", p.attackMs);
@@ -865,26 +911,23 @@ void justCompProcessor::applyCompParamsToHost (const justcomp::CompParams& p, bo
     setParam ("knee", p.kneeDb);
     setParam ("sc_hpf", p.scHpfHz);
     setParam ("makeup", p.makeupDb);
-    if (includeProDsp)
-    {
-        setParam ("mode", 0.0f); // Smart Learn targets assume downward compression
-        setParam ("style", (float) (int) p.style);
-        setParam ("lookahead", p.lookaheadMs);
-        setParam ("stereo_link", p.stereoLink * 100.0f);
-        setParam ("soft_clip", p.softClip ? 1.0f : 0.0f);
-        setParam ("oversampling", (float) p.oversamplingOrder);
-        setParam ("hold", p.holdMs);
-        setParam ("range", p.rangeDb);
-        setParam ("rms_mix", p.rmsMix * 100.0f);
-        setParam ("rms_length", p.rmsLengthMs);
-        setParam ("sc_lpf", p.scLpfHz);
-        setParam ("sc_hpf_slope", (float) p.scHpfSlope);
-        setParam ("sc_shelf_freq", p.scShelfHz);
-        setParam ("sc_shelf_gain", p.scShelfDb);
-        setParam ("auto_release", p.autoRelease ? 1.0f : 0.0f);
-        setParam ("feedback", p.feedback ? 1.0f : 0.0f);
-        setParam ("spectral", p.spectral * 100.0f);
-    }
+    setParam ("mode", 0.0f); // Smart Learn targets assume downward compression
+    setParam ("style", (float) (int) p.style);
+    setParam ("lookahead", p.lookaheadMs);
+    setParam ("stereo_link", p.stereoLink * 100.0f);
+    setParam ("soft_clip", p.softClip ? 1.0f : 0.0f);
+    setParam ("oversampling", (float) p.oversamplingOrder);
+    setParam ("hold", p.holdMs);
+    setParam ("range", p.rangeDb);
+    setParam ("rms_mix", p.rmsMix * 100.0f);
+    setParam ("rms_length", p.rmsLengthMs);
+    setParam ("sc_lpf", p.scLpfHz);
+    setParam ("sc_hpf_slope", (float) p.scHpfSlope);
+    setParam ("sc_shelf_freq", p.scShelfHz);
+    setParam ("sc_shelf_gain", p.scShelfDb);
+    setParam ("auto_release", p.autoRelease ? 1.0f : 0.0f);
+    setParam ("feedback", p.feedback ? 1.0f : 0.0f);
+    setParam ("spectral", p.spectral * 100.0f);
     if (resetNeutral)
     {
         // Clear any leftover preset settings (M/S, parallel mix, narrow SC bells, Delta/SC listen).
@@ -954,14 +997,13 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
         [this, guard, generation]
         {
             if (!guard->load (std::memory_order_acquire)) return;
-            const juce::ScopedLock lock (learnLock);
-            if (generation != learnGeneration.load (std::memory_order_relaxed) ||
-                suppressIntensityCallback.load (std::memory_order_relaxed) > 0 ||
-                !hasLearned.load (std::memory_order_acquire))
-                return;
-
             justcomp::AiPrediction copy;
             {
+                const juce::ScopedLock lock (learnLock);
+                if (generation != learnGeneration.load (std::memory_order_relaxed) ||
+                    suppressIntensityCallback.load (std::memory_order_acquire) > 0 ||
+                    !hasLearned.load (std::memory_order_acquire))
+                    return;
                 const juce::ScopedLock sl (stateLock);
                 copy = learnedPrediction;
             }
@@ -970,7 +1012,7 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
             const auto goal =
                 (justcomp::AiGoal) std::clamp ((int) std::round (pAiGoal->load (std::memory_order_relaxed)), 0, 4);
             const auto updated = justcomp::AiEngine::applyIntensity (copy, intensity, autoMakeup, goal);
-            applyCompParamsToHost (updated, true);
+            applyCompParamsToHost (updated, generation);
             sendChangeMessage();
         });
 }
@@ -978,8 +1020,11 @@ void justCompProcessor::parameterChanged (const juce::String& parameterID, float
 void justCompProcessor::run()
 {
     std::vector<float> tempL (4096), tempR (4096);
+    justcomp::FeatureAnalyzer learnAnalyzer;
     std::vector<float> learnAudioPendingL, learnAudioPendingR;
+    std::uint64_t fifoReadPosition = 0;
     std::uint64_t captureGeneration = 0;
+    std::uint64_t captureStartPosition = 0;
     double captureRate = 48000.0;
     int framesSinceRide = 0;
     int framesSinceClassify = 0;
@@ -996,6 +1041,7 @@ void justCompProcessor::run()
                 int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
                 audioFifo.prepareToRead (stale, s1, n1, s2, n2);
                 audioFifo.finishedRead (n1 + n2);
+                fifoReadPosition += (std::uint64_t) (n1 + n2);
             }
             captureRate = currentSampleRate.load (std::memory_order_relaxed);
             analyzer.prepare (captureRate);
@@ -1006,11 +1052,12 @@ void justCompProcessor::run()
         if (reconfigured || captureGeneration != generation)
         {
             captureGeneration = generation;
-            analyzer.resetLearn();
+            captureStartPosition = learnStartPosition.load (std::memory_order_relaxed);
             learnAudioPendingL.clear();
             learnAudioPendingR.clear();
             if (learningState.load (std::memory_order_acquire))
             {
+                learnAnalyzer.prepare (captureRate);
                 learnAudioPendingL.reserve ((std::size_t) (15.5 * captureRate));
                 learnAudioPendingR.reserve ((std::size_t) (15.5 * captureRate));
             }
@@ -1018,7 +1065,7 @@ void justCompProcessor::run()
 
         const bool finishNow = learningState.load (std::memory_order_acquire) &&
                                learnFinishRequested.load (std::memory_order_acquire) &&
-                               analyzer.activeLearnFrames() >= kLearnFramesMin;
+                               learnAnalyzer.activeLearnFrames() >= kLearnFramesMin;
 
         int ready = audioFifo.getNumReady();
         if (ready <= 0 && !finishNow)
@@ -1028,6 +1075,7 @@ void justCompProcessor::run()
         }
 
         int completedFrames = 0;
+        int completedLearnFrames = 0;
         while (ready > 0 && !threadShouldExit() && generation == learnGeneration.load (std::memory_order_acquire))
         {
             const int chunk = std::min (ready, (int) tempL.size());
@@ -1043,30 +1091,42 @@ void justCompProcessor::run()
                 std::copy_n (fifoL.data() + s2, n2, tempL.data() + n1);
                 std::copy_n (fifoR.data() + s2, n2, tempR.data() + n1);
             }
+            const auto samples = (std::size_t) (n1 + n2);
+            const auto firstPosition = fifoReadPosition;
+            fifoReadPosition += samples;
             audioFifo.finishedRead (n1 + n2);
-            completedFrames += analyzer.pushSamples (tempL.data(), tempR.data(), (std::size_t) (n1 + n2));
+            completedFrames += analyzer.pushSamples (tempL.data(), tempR.data(), samples);
             ready = audioFifo.getNumReady();
 
-            // Keep the audible part of what Learn hears so its settings can be tested on it afterwards.
+            // The rolling analyzer sees the full stream. Learn starts at the sample boundary recorded by Start.
             if (learningState.load (std::memory_order_relaxed) &&
                 generation == learnGeneration.load (std::memory_order_acquire) &&
-                learnAudioPendingL.size() < (std::size_t) (15.0 * captureRate))
+                fifoReadPosition > captureStartPosition)
             {
-                float peak = 0.0f;
-                for (int i = 0; i < n1 + n2; ++i)
-                    peak = std::max ({ peak, std::fabs (tempL[(std::size_t) i]), std::fabs (tempR[(std::size_t) i]) });
-                if (peak > 0.00126f) // -58 dBFS, same gate as Learn
+                const auto offset = (std::size_t) (std::max (captureStartPosition, firstPosition) - firstPosition);
+                const auto captureSamples = samples - offset;
+                const auto* left = tempL.data() + offset;
+                const auto* right = tempR.data() + offset;
+                completedLearnFrames += learnAnalyzer.pushSamples (left, right, captureSamples);
+
+                // Retain the audible portion to test the candidate compressor settings afterwards.
+                if (learnAudioPendingL.size() < (std::size_t) (15.0 * captureRate))
                 {
-                    learnAudioPendingL.insert (learnAudioPendingL.end(), tempL.begin(), tempL.begin() + n1 + n2);
-                    learnAudioPendingR.insert (learnAudioPendingR.end(), tempR.begin(), tempR.begin() + n1 + n2);
+                    float peak = 0.0f;
+                    for (std::size_t i = 0; i < captureSamples; ++i)
+                        peak = std::max ({ peak, std::fabs (left[i]), std::fabs (right[i]) });
+                    if (peak > 0.00126f)
+                    {
+                        learnAudioPendingL.insert (learnAudioPendingL.end(), left, left + captureSamples);
+                        learnAudioPendingR.insert (learnAudioPendingR.end(), right, right + captureSamples);
+                    }
                 }
             }
         }
 
-        if (completedFrames <= 0 && !finishNow) continue;
+        if (completedFrames <= 0 && completedLearnFrames <= 0 && !finishNow) continue;
 
         meterInLufs.store (analyzer.recentLufs (60), std::memory_order_relaxed);
-        const bool silentNow = analyzer.recentPeakDb (20) < -58.0f;
 
         framesSinceClassify += completedFrames;
         if (framesSinceClassify >= 25)
@@ -1093,7 +1153,8 @@ void justCompProcessor::run()
             if (generation == learnGeneration.load (std::memory_order_relaxed) &&
                 learningState.load (std::memory_order_relaxed))
             {
-                const int activeFrames = analyzer.activeLearnFrames();
+                const int activeFrames = learnAnalyzer.activeLearnFrames();
+                const bool silentNow = learnAnalyzer.recentPeakDb (20) < -58.0f;
                 completeLearn = activeFrames >= kLearnFramesNeeded ||
                                 (activeFrames >= kLearnFramesMin && learnFinishRequested.load (std::memory_order_relaxed));
                 if (completeLearn)
@@ -1111,7 +1172,7 @@ void justCompProcessor::run()
 
         if (completeLearn && generation == learnGeneration.load (std::memory_order_acquire))
         {
-            const auto feat = analyzer.computeLearnFeatures();
+            const auto feat = learnAnalyzer.computeLearnFeatures();
             const auto selProfile = (justcomp::SourceProfile) std::clamp ((int) std::round (pProfile->load()), 0,
                                                                           justcomp::kNumProfiles);
             const float intensity = pIntensity->load (std::memory_order_relaxed) * 0.01f;
@@ -1138,10 +1199,13 @@ void justCompProcessor::run()
                  left = std::move (learnAudioPendingL), right = std::move (learnAudioPendingR)] () mutable
                 {
                     if (!guard->load (std::memory_order_acquire)) return;
-                    const juce::ScopedLock lock (learnLock);
-                    if (generation != learnGeneration.load (std::memory_order_relaxed)) return;
+                    applyCompParamsToHost (pred.params, generation, true, pred.smartDucking);
 
                     {
+                        const juce::ScopedLock lock (learnLock);
+                        if (generation != learnGeneration.load (std::memory_order_relaxed) ||
+                            suppressIntensityCallback.load (std::memory_order_acquire) > 0)
+                            return;
                         const juce::ScopedLock sl (stateLock);
                         learnedPrediction = pred;
                         learnAudioL.swap (left);
@@ -1150,22 +1214,10 @@ void justCompProcessor::run()
                         lastExplanation = explanation;
                         lastSummary = summary;
                         hasLearned.store (true, std::memory_order_release);
-                    }
-                    meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
-                    meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
-
-                    if (pred.smartDucking)
-                    {
-                        if (auto* am = apvts.getParameter ("auto_makeup"))
-                        {
-                            am->beginChangeGesture();
-                            am->setValueNotifyingHost (0.0f);
-                            am->endChangeGesture();
-                        }
-                    }
-                    applyCompParamsToHost (pred.params, true, true);
-                    if (generation == learnGeneration.load (std::memory_order_relaxed))
+                        meterDetectedProfile.store ((int) pred.detectedProfile, std::memory_order_relaxed);
+                        meterDetectedConf.store (pred.confidence, std::memory_order_relaxed);
                         learnApplying.store (false, std::memory_order_release);
+                    }
                     sendChangeMessage();
                 });
         }
@@ -1353,7 +1405,7 @@ juce::String justCompProcessor::matchReference (const juce::File& file)
     const auto text = lastExplanation;
     {
         const juce::ScopedUnlock su (stateLock);
-        applyCompParamsToHost (pred.params, true);
+        applyCompParamsToHost (pred.params);
         sendChangeMessage();
     }
     return text;
@@ -1953,11 +2005,7 @@ void justCompProcessor::selectFactoryPreset (int index)
     auto setPlain = [this] (const char* id, std::optional<float> plain)
     {
         if (auto* param = apvts.getParameter (id))
-        {
-            param->beginChangeGesture();
-            param->setValueNotifyingHost (plain ? param->convertTo0to1 (*plain) : param->getDefaultValue());
-            param->endChangeGesture();
-        }
+            setParameterWithGesture (*param, plain ? param->convertTo0to1 (*plain) : param->getDefaultValue());
     };
     // Don't let the intensity listener re-apply stale Smart Learn settings over the preset.
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);

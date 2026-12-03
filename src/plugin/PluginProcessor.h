@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class justCompProcessor final : public juce::AudioProcessor,
@@ -172,7 +173,9 @@ private:
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     justcomp::CompParams readBaseParams() const;
     bool applyReleaseSync (justcomp::CompParams& p, double bpm) const;
-    void applyCompParamsToHost (const justcomp::CompParams& p, bool includeProDsp = true, bool resetNeutral = false);
+    void applyCompParamsToHost (const justcomp::CompParams& p, std::optional<std::uint64_t> generation = {},
+                                bool resetNeutral = false, bool smartDucking = false);
+    void setParameterWithGesture (juce::RangedAudioParameter& param, float normalized);
     /** Saved with every session and preset ("stateVersion"); raise it, and migrate in applyStateXml, when the
         meaning of a saved property changes. Sessions saved before it existed have none (read as 0). */
     static constexpr int kStateVersion = 1;
@@ -264,15 +267,18 @@ private:
     static constexpr int kFifoCapacity = 65536;
     juce::AbstractFifo audioFifo{ kFifoCapacity };
     std::vector<float> fifoL, fifoR;
+    std::atomic<std::uint64_t> fifoWritePosition{ 0 };
     std::atomic<double> currentSampleRate{ 48000.0 };
     std::atomic<bool> analyzerNeedsPrepare{ true };
 
     // Analyzer & AI state (owned by background thread, published via atomics)
-    justcomp::FeatureAnalyzer analyzer;
+    justcomp::FeatureAnalyzerCore analyzer{ 0 };
     justcomp::AiEngine aiEngine;
-    // Serializes session transitions and applying a result against preset/state loads.
+    // Protects session transitions and parameter writes. Host callbacks always run outside this lock.
     juce::CriticalSection learnLock;
     std::atomic<std::uint64_t> learnGeneration{ 0 };
+    std::atomic<std::uint64_t> learnStartPosition{ 0 };
+    std::atomic<juce::RangedAudioParameter*> activeLearnGesture{ nullptr };
     std::atomic<bool> learnFinishRequested{ false };
     std::atomic<bool> learningState{ false };
     std::atomic<bool> learnApplying{ false };
