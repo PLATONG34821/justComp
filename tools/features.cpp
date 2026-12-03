@@ -45,14 +45,6 @@
 #include <thread>
 #include <vector>
 
-#if defined(__APPLE__)
-    #include <fcntl.h>
-    #include <spawn.h>
-    #include <sys/wait.h>
-    #include <unistd.h>
-extern char** environ;
-#endif
-
 namespace fs = std::filesystem;
 using namespace justcomp;
 
@@ -69,6 +61,28 @@ bool readWav (const fs::path& path, Stereo& out)
 {
     return tools::readWavFile (path, out.sampleRate, out.left, out.right,
                                { .maxChannels = 2, .minSampleRate = 1.0, .maxSampleRate = 4294967295.0 });
+}
+
+bool readFlac (const fs::path& path, Stereo& out)
+{
+    const auto utf8 = path.u8string();
+    const juce::File file (juce::String::fromUTF8 (reinterpret_cast<const char*> (utf8.c_str())));
+    auto stream = file.createInputStream();
+    if (stream == nullptr) return false;
+    juce::FlacAudioFormat format;
+    const std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (stream.release(), true));
+    if (reader == nullptr || reader->numChannels == 0 || reader->numChannels > 2 ||
+        reader->sampleRate <= 0 || reader->lengthInSamples <= 0 ||
+        reader->lengthInSamples > (512LL << 20) / (2LL * reader->numChannels))
+        return false;
+
+    out.left.resize (static_cast<std::size_t> (reader->lengthInSamples));
+    out.right.resize (out.left.size());
+    float* channels[]{ out.left.data(), out.right.data() };
+    if (! reader->read (channels, 2, 0, static_cast<int> (out.left.size()))) return false;
+    if (reader->numChannels == 1) std::copy (out.left.begin(), out.left.end(), out.right.begin());
+    out.sampleRate = reader->sampleRate;
+    return true;
 }
 
 // Cuts one stem into 5 s and 15 s windows of active audio (like Learn) and returns one CSV row per window.
@@ -722,8 +736,6 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
     }
     std::printf ("%zu labelled stems\n", jobs.size());
 
-    const auto tmp = fs::temp_directory_path() / "justcomp_slakh";
-    fs::create_directories (tmp);
     std::ofstream out (outCsv);
     out << "split,song,stem,label,window_s";
     for (std::size_t i = 0; i < SignalFeatures::kDim; ++i)
@@ -735,32 +747,8 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
                  [&] (std::size_t i)
                  {
                      const auto& j = jobs[i];
-                     const auto wav = tmp / (std::to_string (i) + ".wav");
                      Stereo audio;
-                     bool decoded = false;
-#if defined(__APPLE__)
-                     {
-                         const std::string srcPath = j.flac.string();
-                         const std::string dstPath = wav.string();
-                         const char* argv[] = { "afconvert", "-f", "WAVE", "-d", "LEI16", srcPath.c_str(),
-                                                dstPath.c_str(), nullptr };
-                         posix_spawn_file_actions_t fa;
-                         posix_spawn_file_actions_init (&fa);
-                         posix_spawn_file_actions_addopen (&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-                         posix_spawn_file_actions_addopen (&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-                         pid_t pid = 0;
-                         const int rc =
-                             posix_spawnp (&pid, "afconvert", &fa, nullptr, const_cast<char* const*> (argv), environ);
-                         posix_spawn_file_actions_destroy (&fa);
-                         int status = 0;
-                         if (rc == 0 && waitpid (pid, &status, 0) == pid && WIFEXITED (status) &&
-                             WEXITSTATUS (status) == 0)
-                             decoded = true;
-                     }
-#endif
-                     const bool ok = decoded && readWav (wav, audio);
-                     fs::remove (wav);
-                     if (ok)
+                     if (readFlac (j.flac, audio))
                      {
                          const auto lines = windowRows (
                              audio, j.split + ",\"slakh_" + j.track + "\"," + j.stem + "," + std::to_string (j.label),

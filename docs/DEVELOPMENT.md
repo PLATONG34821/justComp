@@ -104,7 +104,7 @@ On headless Linux, prefix `justcomp_uitest`, `justcomp_host_test`, and `pluginva
 
 ### Training the Smart Learn model
 
-Smart Learn's source classifier and parameter predictor are trained on [MUSDB18-HQ](https://zenodo.org/records/3338373) (`Vocal`, `Drums`, `Bass`, `Bus`) and [Slakh2100](https://zenodo.org/records/4599666) (`Guitar`, `Keys`, `Synth`, `Strings`, `Horns`, `Organ`, `Pad`, `Woodwinds`, plus additional `Drums` and `Bass`). On macOS, `extract-slakh` decodes Slakh `.flac` stems via `afconvert`. `data/` is git-ignored; only the generated C++ headers (`src/core/ModelWeights.h` and `src/core/RideWeights.h`) are committed.
+Smart Learn's source classifier and parameter predictor are trained on [MUSDB18-HQ](https://zenodo.org/records/3338373) (`Vocal`, `Drums`, `Bass`, `Bus`) and [Slakh2100](https://zenodo.org/records/4599666) (`Guitar`, `Keys`, `Synth`, `Strings`, `Horns`, `Organ`, `Pad`, `Woodwinds`, plus additional `Drums` and `Bass`). `extract-slakh` decodes Slakh `.flac` stems directly with JUCE and keeps their original sample precision. `data/` is git-ignored; only the generated C++ headers (`src/core/ModelWeights.h` and `src/core/RideWeights.h`) are committed.
 
 ```sh
 cmake --build build --target justcomp_features
