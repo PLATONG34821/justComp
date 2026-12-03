@@ -18,6 +18,7 @@ include(cmake/SuiteTargets.cmake)
 
 
 include(cmake/Packaging.cmake)
+include(cmake/SuiteSimd.cmake)
 
 option(JUSTCOMP_USE_SIMD_FIR "Use the experimental SIMD linear-phase oversampler when supported" OFF)
 
@@ -48,6 +49,7 @@ add_library(justcomp_core STATIC
     src/core/Analyzer.cpp
     src/core/AiEngine.cpp)
 target_include_directories(justcomp_core PUBLIC src/core)
+target_include_directories(justcomp_core SYSTEM PRIVATE "${xsimd_SOURCE_DIR}/include")
 target_include_directories(justcomp_core SYSTEM PRIVATE "${eigen_SOURCE_DIR}" "${rtneural_SOURCE_DIR}")
 target_compile_definitions(justcomp_core PRIVATE EIGEN_MPL2_ONLY RTNEURAL_USE_EIGEN=1 RTNEURAL_DEFAULT_ALIGNMENT=16)
 target_include_directories(justcomp_core SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::juce_dsp,INTERFACE_INCLUDE_DIRECTORIES>")
@@ -127,6 +129,8 @@ foreach(format IN LISTS JUSTCOMP_FORMATS)
             "${eigen_SOURCE_DIR}/COPYING.APACHE" "${license_dir}/Eigen/"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${rtneural_SOURCE_DIR}/LICENSE" "${license_dir}/RTNeural-LICENSE.txt"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${xsimd_SOURCE_DIR}/LICENSE" "${license_dir}/xsimd-LICENSE.txt"
         VERBATIM)
 endforeach()
 
