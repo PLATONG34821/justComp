@@ -108,6 +108,7 @@ int main (int argc, char** argv)
     setenv ("JUSTCOMP_NO_UPDATE_CHECK", "1", 1);
 #endif
     juce::ScopedJuceInitialiser_GUI gui;
+    checkWaitHelpers();
     const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     outDir.createDirectory();
 
