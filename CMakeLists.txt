@@ -138,8 +138,9 @@ FetchContent_Declare(yaml-cpp
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(yaml-cpp)
 
+include(cmake/SuiteCli.cmake)
 add_executable(justcomp_features tools/features.cpp)
-target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_formats csv yaml-cpp::yaml-cpp)
+target_link_libraries(justcomp_features PRIVATE justcomp_core juce::juce_audio_formats csv yaml-cpp::yaml-cpp CLI11::CLI11)
 target_compile_definitions(justcomp_features PRIVATE JUCE_USE_CURL=0)
 if(NOT MSVC)
     target_compile_options(justcomp_features PRIVATE -Wall -Wextra)

@@ -29,6 +29,7 @@
 
 #include "WavReader.h"
 
+#include <CLI/CLI.hpp>
 #include <csv.hpp>
 #include <yaml-cpp/yaml.h>
 
@@ -755,17 +756,35 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
 
 int main (int argc, char** argv)
 {
-    if (argc >= 4 && std::string (argv[1]) == "extract")
-        return extract (argv[2], argv[3], argc >= 5 && std::string (argv[4]) == "other");
-    if (argc >= 3 && std::string (argv[1]) == "eval") return eval (argv[2], argc >= 4 ? argv[3] : "test");
-    if (argc >= 5 && std::string (argv[1]) == "extract-slakh") return extractSlakh (argv[2], argv[3], argv[4]);
-    if (argc >= 3 && std::string (argv[1]) == "learn-check") return learnCheck (argv[2]);
-    if (argc >= 3 && std::string (argv[1]) == "ride-train")
-        return rideTrain (argv[2], argc >= 4 ? argv[3] : "src/core/RideWeights.h");
-    std::fprintf (stderr, "usage:\n  justcomp_features extract <musdb18hq_root> <out.csv>\n  justcomp_features eval "
-                          "<features.csv> [split]\n"
-                          "  justcomp_features extract-slakh <slakh_root> <metadata_root> <out.csv>\n"
-                          "  justcomp_features learn-check <musdb18hq_root>\n"
-                          "  justcomp_features ride-train <musdb18hq_root> [out_header]\n");
-    return 2;
+    CLI::App app{ "Extract training features and evaluate Smart Learn", "justcomp_features" };
+    app.require_subcommand (1);
+    std::string input, output, metadata, other, split = "test", rideHeader = "src/core/RideWeights.h";
+
+    auto& extractCmd = *app.add_subcommand ("extract", "Extract MUSDB18-HQ features");
+    extractCmd.add_option ("musdb18hq_root", input)->required();
+    extractCmd.add_option ("out.csv", output)->required();
+    extractCmd.add_option ("other", other)->check (CLI::IsMember ({ "other" }));
+    auto& evalCmd = *app.add_subcommand ("eval", "Measure classifier accuracy");
+    evalCmd.add_option ("features.csv", input)->required();
+    evalCmd.add_option ("split", split);
+    auto& slakh = *app.add_subcommand ("extract-slakh", "Extract labelled Slakh features");
+    slakh.add_option ("slakh_root", input)->required();
+    slakh.add_option ("metadata_root", metadata)->required();
+    slakh.add_option ("out.csv", output)->required();
+    auto& learn = *app.add_subcommand ("learn-check", "Check Smart Learn on stems");
+    learn.add_option ("musdb18hq_root", input)->required();
+    auto& ride = *app.add_subcommand ("ride-train", "Tune Auto-Ride on stems");
+    ride.add_option ("musdb18hq_root", input)->required();
+    ride.add_option ("out_header", rideHeader);
+
+    try { app.parse (argc, app.ensure_utf8 (argv)); }
+    catch (const CLI::ParseError& e) { return app.exit (e) == 0 ? 0 : 2; }
+
+    const auto pathFromUtf8 = [] (const std::string& arg) { return fs::path (std::u8string (arg.begin(), arg.end())); };
+    const auto root = pathFromUtf8 (input);
+    if (extractCmd.parsed()) return extract (root, pathFromUtf8 (output), !other.empty());
+    if (evalCmd.parsed()) return eval (root, split);
+    if (slakh.parsed()) return extractSlakh (root, pathFromUtf8 (metadata), pathFromUtf8 (output));
+    if (learn.parsed()) return learnCheck (root);
+    return rideTrain (root, pathFromUtf8 (rideHeader));
 }
