@@ -20,7 +20,7 @@ include(cmake/SuiteTargets.cmake)
 include(cmake/Packaging.cmake)
 include(cmake/SuiteSimd.cmake)
 
-option(JUSTCOMP_USE_SIMD_FIR "Use the experimental SIMD linear-phase oversampler when supported" OFF)
+option(JUSTCOMP_USE_SIMD_FIR "Use the SIMD linear-phase oversampler when supported" ON)
 
 set(JUSTCOMP_EIGEN_VERSION 5.0.1)
 set(JUSTCOMP_EIGEN_SOURCE_URL "https://gitlab.com/libeigen/eigen/-/archive/${JUSTCOMP_EIGEN_VERSION}/eigen-${JUSTCOMP_EIGEN_VERSION}.tar.gz")

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <numeric>
 
 namespace justcomp
 {
@@ -57,7 +58,8 @@ private:
     };
 
     // The two sides of the symmetric filter use the same coefficients in opposite order.
-    alignas (32) inline static const auto taps = []
+    using Batch = juce::dsp::SIMDRegister<float>;
+    alignas (alignof (Batch)) inline static const auto taps = []
     {
         const ScalarStage original;
         std::array<float, length> weights{};
@@ -71,20 +73,25 @@ private:
 
     static float dot (const float* data)
     {
-        using Batch = juce::dsp::SIMDRegister<float>;
         constexpr auto width = Batch::size();
-        static_assert (length % (2 * width) == 0 && alignof (Batch) <= 32);
-        Batch sum1{}, sum2{};
-        for (std::size_t i = 0; i < length; i += 2 * width)
+        if constexpr (length % (2 * width) != 0)
         {
-            // A mirrored history starts at any sample, so load it without an alignment assumption.
-            Batch::vSIMDType first, second;
-            std::memcpy (&first, data + i, sizeof first);
-            std::memcpy (&second, data + i + width, sizeof second);
-            sum1 = Batch::multiplyAdd (sum1, Batch::fromNative (first), Batch::fromRawArray (taps.data() + i));
-            sum2 = Batch::multiplyAdd (sum2, Batch::fromNative (second), Batch::fromRawArray (taps.data() + i + width));
+            return std::inner_product (taps.begin(), taps.end(), data, 0.0f);
         }
-        return (sum1 + sum2).sum();
+        else
+        {
+            Batch sum1{}, sum2{};
+            for (std::size_t i = 0; i < length; i += 2 * width)
+            {
+                // A mirrored history starts at any sample, so load it without an alignment assumption.
+                Batch::vSIMDType first, second;
+                std::memcpy (&first, data + i, sizeof first);
+                std::memcpy (&second, data + i + width, sizeof second);
+                sum1 = Batch::multiplyAdd (sum1, Batch::fromNative (first), Batch::fromRawArray (taps.data() + i));
+                sum2 = Batch::multiplyAdd (sum2, Batch::fromNative (second), Batch::fromRawArray (taps.data() + i + width));
+            }
+            return (sum1 + sum2).sum();
+        }
     }
 
     MirroredHistory up, down;

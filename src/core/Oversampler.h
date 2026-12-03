@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_dsp/juce_dsp.h>
+
 #if defined(JUSTCOMP_SIMD_FIR_AVAILABLE)
 #include "SimdHalfbandStage.h"
 #endif
@@ -91,30 +93,18 @@ private:
     static constexpr int kUpLen = 2 * kPairs, kUpMask = kUpLen - 1;
     static constexpr int kDownLen = 4 * kPairs, kDownMask = kDownLen - 1;
 
-    static double besselI0 (double x)
-    {
-        double sum = 1.0, term = 1.0;
-        const double halfSq = 0.25 * x * x;
-        for (int k = 1; k < 28; ++k)
-        {
-            term *= halfSq / ((double) k * (double) k);
-            sum += term;
-            if (term < 1.0e-15 * sum) break;
-        }
-        return sum;
-    }
-
     void initCoeffs()
     {
         constexpr double beta = kPairs >= 32 ? 9.0 : 8.6; // ~89 dB / ~88 dB stopband attenuation
-        const double invI0 = 1.0 / besselI0 (beta);
+        const double invI0 = 1.0 / juce::dsp::SpecialFunctions::besselI0 (beta);
         double pairSum = 0.0;
         double raw[kPairs];
         for (int k = 0; k < kPairs; ++k)
         {
             const int n = 2 * k + 1;
             const double ratio = (double) n / (double) (2 * kPairs);
-            const double win = besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - ratio * ratio))) * invI0;
+            const double win =
+                juce::dsp::SpecialFunctions::besselI0 (beta * std::sqrt (std::max (0.0, 1.0 - ratio * ratio))) * invI0;
             const double sinc = ((k & 1) ? -1.0 : 1.0) / (std::numbers::pi * (double) n);
             raw[k] = sinc * win;
             pairSum += raw[k];
