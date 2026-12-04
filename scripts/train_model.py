@@ -376,53 +376,43 @@ def main() -> None:
         parser.error("Training and validation datasets must both contain labelled rows.")
     rng.shuffle(train_raw)
 
-    feat_mean = [0.0] * FEAT_DIM
-    feat_std = [0.0] * FEAT_DIM
-    for feats, _, _ in train_raw:
-        for d in range(FEAT_DIM):
-            feat_mean[d] += feats[d]
-    for d in range(FEAT_DIM):
-        feat_mean[d] /= len(train_raw)
-    for feats, _, _ in train_raw:
-        for d in range(FEAT_DIM):
-            diff = feats[d] - feat_mean[d]
-            feat_std[d] += diff * diff
-    for d in range(FEAT_DIM):
-        feat_std[d] = max(1e-4, math.sqrt(feat_std[d] / len(train_raw)))
+    train_raw_x = torch.tensor([f for f, _, _ in train_raw], dtype=torch.float64)
+    train_y = torch.tensor([c for _, c, _ in train_raw], dtype=torch.long)
+    train_targets = torch.tensor([t for _, _, t in train_raw], dtype=torch.float64)
+    val_raw_x = torch.tensor([f for f, _, _ in val_raw], dtype=torch.float64)
+    val_y = torch.tensor([c for _, c, _ in val_raw], dtype=torch.long)
+    val_targets = torch.tensor([t for _, _, t in val_raw], dtype=torch.float64)
 
-    def norm_set(dataset):
-        out = []
-        for feats, cls, targets in dataset:
-            z = [clamp((feats[d] - feat_mean[d]) / feat_std[d], -4.0, 4.0) for d in range(FEAT_DIM)]
-            out.append((z, cls, targets, feats))
-        return out
-
-    train_data = norm_set(train_raw)
-    val_data = norm_set(val_raw)
+    feat_mean_t = train_raw_x.mean(dim=0)
+    feat_std_t = train_raw_x.std(dim=0, correction=0).clamp_min(1e-4)
+    train_z = ((train_raw_x - feat_mean_t) / feat_std_t).clamp(-4.0, 4.0)
+    val_z = ((val_raw_x - feat_mean_t) / feat_std_t).clamp(-4.0, 4.0)
+    feat_mean = feat_mean_t.tolist()
+    feat_std = feat_std_t.tolist()
 
     classifier, cls_layers = make_network((FEAT_DIM, CLS_H, NUM_CLASSES), rng)
     cls_optimizer = torch.optim.Adam(classifier.parameters(), foreach=False)
 
     # Class-balanced batches: real data has many more mixture/vocal windows than bass ones.
-    by_class = [[ex for ex in train_data if ex[1] == c] for c in range(NUM_CLASSES)]
-    def balanced_batch(n: int):
+    by_class = [[i for i, (_, c, _) in enumerate(train_raw) if c == cls] for cls in range(NUM_CLASSES)]
+    def balanced_indices(n: int) -> list[int]:
         return [rng.choice(by_class[i % NUM_CLASSES]) for i in range(n) if by_class[i % NUM_CLASSES]]
 
     batch_size = 60  # 5 per class
     for step in range(1, cls_steps + 1):
-        z, y, _, _ = zip(*balanced_batch(batch_size))
-        logits = classifier(torch.tensor(z, dtype=torch.float64))
-        loss = F.cross_entropy(logits, torch.tensor(y))
+        idx = torch.tensor(balanced_indices(batch_size), dtype=torch.long)
+        logits = classifier(train_z[idx])
+        loss = F.cross_entropy(logits, train_y[idx])
         train_batch(cls_optimizer, loss, 0.012 if step < int(cls_steps * 0.63) else 0.004)
 
-    val_z, val_labels, val_targets, _ = zip(*val_data)
+    val_labels = val_y.tolist()
     with torch.no_grad():
-        predictions = classifier(torch.tensor(val_z, dtype=torch.float64)).argmax(dim=1).tolist()
+        predictions = classifier(val_z).argmax(dim=1).tolist()
     confusion = [[0] * NUM_CLASSES for _ in range(NUM_CLASSES)]
     for label, prediction in zip(val_labels, predictions):
         confusion[label][prediction] += 1
     correct = sum(confusion[c][c] for c in range(NUM_CLASSES))
-    print(f"Classifier validation accuracy: {correct}/{len(val_data)} ({100.0 * correct / len(val_data):.1f}%)")
+    print(f"Classifier validation accuracy: {correct}/{len(val_raw)} ({100.0 * correct / len(val_raw):.1f}%)")
     names = ["Vocal", "Drums", "Bass", "Bus", "Guitar", "Keys", "Synth", "Strings", "Horns", "Organ", "Pad", "Wind"]
     print("  truth \\ pred " + "".join(f"{n:>8}" for n in names))
     for c in range(NUM_CLASSES):
@@ -432,36 +422,44 @@ def main() -> None:
     reg_optimizer = torch.optim.Adam(regressor.parameters(), foreach=False)
 
     for step in range(1, reg_steps + 1):
-        batch = balanced_batch(batch_size)
+        idx_list = balanced_indices(batch_size)
+        idx = torch.tensor(idx_list, dtype=torch.long)
         with torch.no_grad():
-            probs = classifier(torch.tensor([z for z, *_ in batch], dtype=torch.float64)).softmax(dim=1).tolist()
-        inputs, targets = [], []
-        for (z, y, target, raw_feats), predicted in zip(batch, probs):
+            cond = classifier(train_z[idx]).softmax(dim=1)
+        targets = train_targets[idx].clone()
+        onehot_rows, onehot_cls, override_rows, override_vals = [], [], [], []
+        for row, i in enumerate(idx_list):
             draw = rng.random()
+            y = train_raw[i][1]
             if draw < 0.30:
                 # Train on explicit profile overrides as well as the classifier's predictions.
                 y = rng.randrange(NUM_CLASSES)
-                target = rule_targets(y, raw_feats)
-            condition = [float(c == y) for c in range(NUM_CLASSES)] if draw < 0.65 else predicted
-            inputs.append(z[:BASE_DIM] + condition)
-            targets.append(target)
+                override_rows.append(row)
+                override_vals.append(rule_targets(y, train_raw[i][0]))
+            if draw < 0.65:
+                onehot_rows.append(row)
+                onehot_cls.append(y)
+        if override_rows:
+            targets[override_rows] = torch.tensor(override_vals, dtype=torch.float64)
+        if onehot_rows:
+            cond[onehot_rows] = F.one_hot(torch.tensor(onehot_cls), NUM_CLASSES).to(dtype=torch.float64)
 
-        outputs = regressor(torch.tensor(inputs, dtype=torch.float64))
+        outputs = regressor(torch.cat((train_z[idx, :BASE_DIM], cond), dim=1))
         # The original gradient is per example, summed over output features.
-        loss = F.mse_loss(outputs, torch.tensor(targets, dtype=torch.float64), reduction="sum") / (2 * len(batch))
+        loss = F.mse_loss(outputs, targets, reduction="sum") / (2 * len(idx_list))
         train_batch(reg_optimizer, loss, 0.010 if step < int(reg_steps * 0.67) else 0.003)
 
     with torch.no_grad():
-        val_inputs = [z[:BASE_DIM] + [float(c == y) for c in range(NUM_CLASSES)] for z, y in zip(val_z, val_labels)]
-        outputs = regressor(torch.tensor(val_inputs, dtype=torch.float64))
-        rmse = F.mse_loss(outputs, torch.tensor(val_targets, dtype=torch.float64)).sqrt().item()
+        val_onehot = F.one_hot(val_y, NUM_CLASSES).to(dtype=torch.float64)
+        outputs = regressor(torch.cat((val_z[:, :BASE_DIM], val_onehot), dim=1))
+        rmse = F.mse_loss(outputs, val_targets).sqrt().item()
     print(f"Regressor validation RMSE (0..1 scale, {REG_OUT} targets): {rmse:.4f}")
 
     out_path = pathlib.Path(__file__).resolve().parent.parent / "src" / "core" / "ModelWeights.h"
     header = (
         "// Auto-generated by scripts/train_model.py — do not edit by hand.\n"
         + (f"// Trained on real stems: {', '.join(p.name for p in args.data)} ({len(train_raw)} windows; classifier held-out accuracy "
-           f"{100.0 * correct / len(val_data):.1f}%).\n" if args.data else "// Trained on synthetic data (no --data given).\n")
+           f"{100.0 * correct / len(val_raw):.1f}%).\n" if args.data else "// Trained on synthetic data (no --data given).\n")
         + "#pragma once\n\n"
         "#include <array>\n\n"
         "namespace justcomp::model\n{\n"
