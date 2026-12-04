@@ -23,8 +23,7 @@ cmake --build build
 ```
 
 The linear-phase FIR uses JUCE SIMD where supported, with a scalar fallback. Configure with
-`-DJUSTCOMP_USE_SIMD_FIR=OFF` to select the scalar implementation explicitly. To compare the implementations
-without building the plug-in, run `justcomp_oversampling_bench` in Release.
+`-DJUSTCOMP_USE_SIMD_FIR=OFF` to select the scalar implementation explicitly.
 
 **Build outputs (`0.0.1`):**
 - **VST3 (all platforms):** `build/justComp_artefacts/Release/VST3/justComp.vst3`
@@ -67,14 +66,14 @@ On headless Linux, prefix `justcomp_uitest`, `justcomp_host_test`, and `pluginva
 
 | Path | Purpose |
 |---|---|
-| `src/core/` | Real-time DSP, feature analyzer, and embedded AI in plain C++ (no JUCE): `Compressor.{h,cpp}`, `Oversampler.h`, `FeatureAnalyzer.{h,cpp}`, `Analyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `AiEngine.{h,cpp}`, `ModelWeights.h`, `RideWeights.h` |
+| `src/core/` | Real-time DSP, feature analyzer, and embedded AI (`Compressor.{h,cpp}`, `Oversampler.h`, `SimdHalfbandStage.h`, `FeatureAnalyzer.{h,cpp}`, `Analyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `DenseLayer.h`, `SmartLearnRegressor.h`, `AiEngine.{h,cpp}`, `ModelWeights.h`, `RideWeights.h`; uses `juce_dsp`, `Eigen`, `RTNeural`, and `xsimd`) |
 | `src/io/` | JUCE filesystem and network helpers: `SupportPaths.h` (`JUSTCOMP_DATA_DIR`, `JUSTCOMP_NO_UPDATE_CHECK`), `UpdateCheck.{h,cpp}` (once-a-day GitHub release tag check) |
 | `src/plugin/` | JUCE plug-in layer: `PluginProcessor.{h,cpp}` (APVTS parameters, lock-free FIFO to analyzer thread, warnings, 26 factory presets, Undo/Redo, A/B, state serialization), `PluginEditor.{h,cpp}` (900 × 566 window, 7 tabs: Main, Dynamics, Spectral, Sidechain, Color, Output, AI), `StateParameters.h`, and `ui/` (`ThemeCore`, `ThemeButtons`, `Theme`, `Widgets`, `TabButton`, `PresetMenu`, `ParameterText`) |
-| `tools/` | Unshipped test and dataset tools: `selftest.cpp`, `uitest.cpp`, `host_test.cpp`, `features.cpp`, `AnalyzerChecks.h`, `StateChecks.h`, `Check.h`, `UiTest.h` |
+| `tools/` | Unshipped test and dataset tools: `selftest.cpp`, `uitest.cpp`, `host_test.cpp`, `features.cpp`, `WavReader.h`, `AnalyzerChecks.h`, `StateChecks.h`, `Check.h`, `UiTest.h` |
 | `scripts/` | Python training and dataset scripts: `train_model.py` (generates `src/core/ModelWeights.h`) and `relabel_slakh.py` (relabels older Slakh CSVs to 12 classes) |
 | `resources/` | Embedded `Inter` font files (`resources/fonts/*.ttf`) and third-party license texts (`resources/fonts/OFL-LICENSE.txt`, `resources/icons/PHOSPHOR-LICENSE.txt`) |
 | `docs/` | This guide (`DEVELOPMENT.md`) and UI test screenshots (`screenshots/`) |
-| `cmake/` | Build and packaging helpers: `SuiteSetup.cmake` (JUCE 8.0.15 FetchContent, compiler policy), `SuiteTargets.cmake` (fonts & compile definitions), `Packaging.cmake` (macOS ad-hoc signing & local install) |
+| `cmake/` | Build and packaging helpers: `SuiteSetup.cmake` (JUCE 8.0.15 FetchContent, compiler policy), `SuiteTargets.cmake` (fonts, `Neargye/semver`, and compile definitions), `SuiteSimd.cmake`, `SuiteCli.cmake`, `Packaging.cmake` (macOS ad-hoc signing & local install) |
 | `.github/` | GitHub Actions workflows: `workflows/build.yml` (CI build, tests, `pluginval`, `auval`, zips, `.pkg`, draft release with `SHA256SUMS`) and `workflows/notify-justaudio.yml` |
 
 ## Where files go
@@ -149,14 +148,19 @@ Held-out test results for the shipped 12-source, 26-feature model:
 ## Third-party licences
 
 - **[JUCE](https://juce.com) (8.0.15):** AGPL-3.0 / commercial
+- **[Eigen](https://gitlab.com/libeigen/eigen/-/releases/5.0.1) (5.0.1):** MPL 2.0 (source link and license notices bundled under `Eigen/`)
+- **[RTNeural](https://github.com/jatinchowdhury18/RTNeural):** BSD-3-Clause (`RTNeural-LICENSE.txt` bundled)
+- **[xsimd](https://github.com/xtensor-stack/xsimd/tree/14.2.0) (14.2.0):** BSD-3-Clause (`xsimd-LICENSE.txt` bundled)
+- **[Neargye semver](https://github.com/Neargye/semver/tree/v1.0.1) (1.0.1):** MIT (`Neargye-semver-LICENSE.txt` bundled)
 - **[Inter](https://rsms.me/inter/) font** (embedded in `resources/fonts/`): SIL Open Font License 1.1 — [`resources/fonts/OFL-LICENSE.txt`](../resources/fonts/OFL-LICENSE.txt)
 - **[Phosphor Icons](https://phosphoricons.com)** (path data in `src/plugin/ui/ThemeCore.cpp` and `src/plugin/ui/Theme.cpp`): MIT — [`resources/icons/PHOSPHOR-LICENSE.txt`](../resources/icons/PHOSPHOR-LICENSE.txt)
 - **[MUSDB18-HQ](https://zenodo.org/records/3338373)** (training data for Smart Learn & Auto-Ride, not bundled): non-commercial use only
 - **[Slakh2100](https://zenodo.org/records/4599666)** (training data for Smart Learn, not bundled): CC BY 4.0
+- **Developer and training tools only (not bundled):** [CLI11 (2.7.2)](https://github.com/CLIUtils/CLI11/tree/v2.7.2) (BSD-3-Clause), [csv-parser (5.6.0)](https://github.com/vincentlaucsb/csv-parser/tree/v5.6.0) (MIT), [yaml-cpp (0.9.0)](https://github.com/jbeder/yaml-cpp/tree/yaml-cpp-0.9.0) (MIT), [PyTorch (2.15.0)](https://pytorch.org/) (BSD-3-Clause), and [PyYAML (6.0.3)](https://pyyaml.org/) (MIT)
 
 ## Shared files
 
-Files common to every **just** plug-in live under [`justAudio/shared/`](https://github.com/PLATONG34821/justAudio/tree/main/shared) and are marked at the top with a sync header (`SupportPaths.h`, `UpdateCheck.{h,cpp}`, `SourceProfile.h`, `FeatureAnalyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `StateParameters.h`, `tools/Check.h`, `tools/UiTest.h`, `tools/host_test.cpp`, `cmake/*.cmake`, `.github/workflows/build.yml`, `.clang-format`, `.editorconfig`, and others).
+Files common to every **just** plug-in live under [`justAudio/shared/`](https://github.com/PLATONG34821/justAudio/tree/main/shared) and are marked at the top with a sync header (`SupportPaths.h`, `UpdateCheck.{h,cpp}`, `SourceProfile.h`, `DenseLayer.h`, `FeatureAnalyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `StateParameters.h`, `tools/Check.h`, `tools/UiTest.h`, `tools/WavReader.h`, `tools/AnalyzerChecks.h`, `tools/StateChecks.h`, `tools/host_test.cpp`, `cmake/*.cmake`, `.github/workflows/build.yml`, `.clang-format`, `.editorconfig`, and others).
 
 Edit those files in `justAudio/shared/`, then sync and verify from the `justAudio` root before committing:
 

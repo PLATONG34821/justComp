@@ -178,6 +178,44 @@ int main()
                                    " dB");
         }
 
+#if defined(JUSTCOMP_SIMD_FIR_AVAILABLE)
+        // Verify SIMD halfband FIR stays within floating-point tolerance of scalar reference across 2x..16x.
+        {
+            ScalarStereoOversampler scalar;
+            SimdStereoOversampler simd;
+            float maxDiff = 0.0f;
+            bool ok = true;
+            std::uint32_t seed = 42u;
+            for (int order : { 1, 2, 3, 4 })
+            {
+                scalar.reset();
+                simd.reset();
+                for (int frame = 0; frame < 1024; ++frame)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        seed = seed * 1664525u + 1013904223u;
+                        const float x = (float) ((double) (seed >> 8) / (double) (1u << 23) - 1.0);
+                        float a[StereoOversampler::kMaxFactor], b[StereoOversampler::kMaxFactor];
+                        scalar.upsample (ch, order, x, a);
+                        simd.upsample (ch, order, x, b);
+                        for (int k = 0; k < (1 << order); ++k)
+                        {
+                            a[k] -= 0.25f * a[k] * a[k] * a[k];
+                            b[k] -= 0.25f * b[k] * b[k] * b[k];
+                        }
+                        const float ya = scalar.downsample (ch, order, a);
+                        const float yb = simd.downsample (ch, order, b);
+                        ok = ok && std::isfinite (ya) && std::isfinite (yb);
+                        maxDiff = std::max (maxDiff, std::abs (ya - yb));
+                    }
+                }
+            }
+            check (ok && maxDiff < 2.0e-6f,
+                   "SIMD linear-phase 2x..16x FIR matches scalar (max diff " + std::to_string (maxDiff) + ")");
+        }
+#endif
+
         // True Lookahead test: 3.0 ms lookahead catches sudden step transient ahead of time!
         auto peakOnStepBurst = [&] (float lookMs)
         {
