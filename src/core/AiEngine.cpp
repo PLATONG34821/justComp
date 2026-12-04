@@ -12,6 +12,9 @@ namespace justcomp
 {
 namespace
 {
+// Keep the established upper-bound fallback for NaN.
+inline float clampf (float v, float lo, float hi) { return std::max (lo, std::min (hi, v)); }
+
 inline float silu (float x) { return x / (1.0f + std::exp (-x)); }
 
 std::array<float, model::kFeatDim> normalizeFeatures (const SignalFeatures& f)
@@ -19,13 +22,13 @@ std::array<float, model::kFeatDim> normalizeFeatures (const SignalFeatures& f)
     const auto raw = f.toVector();
     std::array<float, model::kFeatDim> z{};
     for (std::size_t i = 0; i < model::kFeatDim; ++i)
-        z[i] = std::clamp ((raw[i] - model::kFeatMean[i]) / std::max (model::kFeatStd[i], 1.0e-5f), -4.0f, 4.0f);
+        z[i] = clampf ((raw[i] - model::kFeatMean[i]) / std::max (model::kFeatStd[i], 1.0e-5f), -4.0f, 4.0f);
     return z;
 }
 
 float solveThresholdForTargetGr (float refDb, float desiredGrDb, float ratio, float kneeDb, CompStyle style)
 {
-    if (ratio <= 1.01f || desiredGrDb <= 0.05f) return std::clamp (refDb, -58.0f, -1.0f);
+    if (ratio <= 1.01f || desiredGrDb <= 0.05f) return clampf (refDb, -58.0f, -1.0f);
 
     // Invert the real static curve (every style's knee, FET bite and Vari-Mu's rising ratio): GR grows with `over`.
     float lo = -60.0f, hi = 120.0f;
@@ -37,7 +40,7 @@ float solveThresholdForTargetGr (float refDb, float desiredGrDb, float ratio, fl
         else
             hi = over;
     }
-    return std::clamp (refDb - 0.5f * (lo + hi), -58.0f, -1.0f);
+    return clampf (refDb - 0.5f * (lo + hi), -58.0f, -1.0f);
 }
 
 CompStyle selectStyleForSource (SourceProfile profile, const SignalFeatures& f, float intensity)
@@ -140,14 +143,14 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, Source
     // and enables 50% hybrid spectral ducking to carve only colliding frequencies cleanly!
     if (extSidechain)
     {
-        pred.baseTargetGrDb = std::clamp (5.0f + 0.15f * (features.crestDb - 10.0f), 4.5f, 8.0f);
+        pred.baseTargetGrDb = clampf (5.0f + 0.15f * (features.crestDb - 10.0f), 4.5f, 8.0f);
         auto& bp = pred.baseParams;
         bp.mode = CompMode::Compress;
         bp.style = CompStyle::Clean;
         bp.ratio = 4.5f;
-        bp.attackMs = std::clamp (3.5f - 0.18f * features.attackSharpness, 1.0f, 4.0f);
-        bp.releaseMs = std::clamp (135.0f - 8.5f * features.transientDensity - 7.0f * features.decayRate, 50.0f, 155.0f);
-        bp.holdMs = std::clamp (32.0f - 2.0f * features.transientDensity, 15.0f, 40.0f);
+        bp.attackMs = clampf (3.5f - 0.18f * features.attackSharpness, 1.0f, 4.0f);
+        bp.releaseMs = clampf (135.0f - 8.5f * features.transientDensity - 7.0f * features.decayRate, 50.0f, 155.0f);
+        bp.holdMs = clampf (32.0f - 2.0f * features.transientDensity, 15.0f, 40.0f);
         bp.rangeDb = 18.0f;
         bp.rmsMix = 0.0f;
         bp.rmsLengthMs = 20.0f;
@@ -155,7 +158,7 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, Source
         bp.scHpfHz = 20.0f; // Off so sub-heavy kicks trigger ducking cleanly
         bp.scHpfSlope = 0;
         bp.scLpfHz = features.subEnergyRatio > 0.35f
-                         ? std::clamp (2200.0f - 1200.0f * features.subEnergyRatio, 1000.0f, 2500.0f)
+                         ? clampf (2200.0f - 1200.0f * features.subEnergyRatio, 1000.0f, 2500.0f)
                          : 20000.0f; // Ignore hi-hat/snare bleed when triggered by a kick/drum bus
         bp.scShelfHz = 8000.0f;
         bp.scShelfDb = 0.0f;
@@ -206,9 +209,9 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, Source
     bp.kneeDb = u[4] * 16.0f;                              // [0.0 .. 16.0] dB
     bp.scHpfHz = 20.0f + u[5] * 180.0f;                    // [20.0 .. 200.0] Hz
     bp.lookaheadMs = u[6] < 0.08f ? 0.0f : u[6] * 6.0f;    // [0.0 .. 6.0] ms (0 on punchy drums!)
-    bp.stereoLink = std::clamp (0.40f + u[7] * 0.60f, 0.40f, 1.0f);
+    bp.stereoLink = clampf (0.40f + u[7] * 0.60f, 0.40f, 1.0f);
     bp.holdMs = u[8] < 0.04f ? 0.0f : u[8] * 60.0f; // [0.0 .. 60.0] ms (anti-flutter on bass)
-    bp.rmsMix = u[9] < 0.04f ? 0.0f : std::clamp (u[9], 0.0f, 1.0f);
+    bp.rmsMix = u[9] < 0.04f ? 0.0f : clampf (u[9], 0.0f, 1.0f);
     bp.rmsLengthMs = 5.0f * std::pow (30.0f, u[10]); // [5.0 .. 150.0] ms
     bp.rangeDb = 3.0f + u[11] * 45.0f;               // [3.0 .. 48.0] dB max GR safety cap
     bp.scLpfHz = u[12] > 0.95f ? 20000.0f : 1000.0f * std::pow (20.0f, u[12]);
@@ -245,12 +248,12 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
 {
     const CompParams& src = base.hasBaseParams ? base.baseParams : base.params;
     CompParams p = src;
-    const float k = std::clamp (intensity, 0.5f, 1.5f);
-    p.rangeDb = std::clamp (src.rangeDb * k, 3.0f, 48.0f);
-    p.spectral = std::clamp (src.spectral * k, 0.0f, 1.0f);
+    const float k = clampf (intensity, 0.5f, 1.5f);
+    p.rangeDb = clampf (src.rangeDb * k, 3.0f, 48.0f);
+    p.spectral = clampf (src.spectral * k, 0.0f, 1.0f);
 
-    const float desiredGr = std::clamp (base.baseTargetGrDb * k, 0.8f, 16.0f);
-    p.ratio = std::clamp (1.0f + (src.ratio - 1.0f) * (0.35f + 0.65f * k), 1.15f, 100.0f);
+    const float desiredGr = clampf (base.baseTargetGrDb * k, 0.8f, 16.0f);
+    p.ratio = clampf (1.0f + (src.ratio - 1.0f) * (0.35f + 0.65f * k), 1.15f, 100.0f);
 
     if (!base.smartDucking)
     {
@@ -272,8 +275,8 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
             p.style = (base.detectedProfile == SourceProfile::Bus || base.detectedProfile == SourceProfile::Auto)
                           ? CompStyle::Mastering
                           : CompStyle::Clean;
-            p.ratio = std::clamp (1.0f + (p.ratio - 1.0f) * 0.80f, 1.15f, 100.0f);
-            p.kneeDb = std::clamp (p.kneeDb + 4.0f, 0.0f, 60.0f);
+            p.ratio = clampf (1.0f + (p.ratio - 1.0f) * 0.80f, 1.15f, 100.0f);
+            p.kneeDb = clampf (p.kneeDb + 4.0f, 0.0f, 60.0f);
             p.autoRelease = true;
             p.feedback = false;
             if (base.peakCeilingDb < -1.0f) p.softClip = false;
@@ -283,7 +286,7 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
             p.style = (base.detectedProfile == SourceProfile::Drums || base.detectedProfile == SourceProfile::Bus)
                           ? CompStyle::Punch
                           : CompStyle::Vca;
-            p.attackMs = std::clamp (p.attackMs * 1.35f, 1.5f, 250.0f);
+            p.attackMs = clampf (p.attackMs * 1.35f, 1.5f, 250.0f);
             p.lookaheadMs = 0.0f;
             p.rmsMix = 0.0f;
             break;
@@ -298,15 +301,15 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
             p.style = (base.detectedProfile == SourceProfile::Bus || base.detectedProfile == SourceProfile::Strings)
                           ? CompStyle::Mastering
                           : CompStyle::Vca;
-            p.ratio = std::clamp (p.ratio, 1.5f, 3.2f);
-            p.kneeDb = std::clamp (p.kneeDb + 3.0f, 0.0f, 60.0f);
+            p.ratio = clampf (p.ratio, 1.5f, 3.2f);
+            p.kneeDb = clampf (p.kneeDb + 3.0f, 0.0f, 60.0f);
             p.autoRelease = true;
             p.rmsMix = std::max (p.rmsMix, 0.45f);
             break;
         }
     }
 
-    p.thresholdDb = std::clamp (solveThresholdForTargetGr (base.referenceLevelDb, desiredGr, p.ratio, p.kneeDb, p.style) +
+    p.thresholdDb = clampf (solveThresholdForTargetGr (base.referenceLevelDb, desiredGr, p.ratio, p.kneeDb, p.style) +
                                 base.thresholdTrimDb,
                             -60.0f, 0.0f);
 
@@ -327,7 +330,7 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm, const
                                           const CompParams& baseParams, float intensity, bool autoMakeup,
                                           const SignalFeatures* learnedBaseline)
 {
-    const float k = std::clamp (intensity, 0.5f, 1.5f);
+    const float k = clampf (intensity, 0.5f, 1.5f);
 
     if (!shortTerm.valid || shortTerm.rmsP90Db < -52.0f || shortTerm.tailPeakDb < -52.0f)
     {
@@ -347,13 +350,13 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm, const
     // Anchor threshold sweet-spot to Smart Learn's measured p90 level when available (zero jump when
     // enabling Auto-Ride after Learn), falling back to baseParams.thresholdDb + 4 dB for manual presets.
     const float expectedActiveDb = useLearned ? learnedBaseline->rmsP90Db : (baseParams.thresholdDb + 4.0f);
-    const float driftFromSweetSpot = std::clamp (shortTerm.rmsP90Db - expectedActiveDb, -10.0f, 10.0f);
-    const float phraseBurst = std::clamp (levelDiffDb, -8.0f, 8.0f);
+    const float driftFromSweetSpot = clampf (shortTerm.rmsP90Db - expectedActiveDb, -10.0f, 10.0f);
+    const float phraseBurst = clampf (levelDiffDb, -8.0f, 8.0f);
     // Every mode works relative to the threshold, so following the section level keeps its action steady.
     // Clamping down harder on short bursts only makes sense when the mode turns loud parts down.
     const bool cutsPeaks = baseParams.mode == CompMode::Compress || baseParams.mode == CompMode::Shape;
     const float burstTerm = cutsPeaks ? coeffs.burstGain * phraseBurst : 0.0f;
-    const float targetThreshDelta = std::clamp ((coeffs.driftGain * driftFromSweetSpot - burstTerm) * k, -5.0f, 5.0f);
+    const float targetThreshDelta = clampf ((coeffs.driftGain * driftFromSweetSpot - burstTerm) * k, -5.0f, 5.0f);
 
     // Compare short-term transients/sub against the track's learned baseline (or 2.5 s phrase + real dataset mean).
     const float refSharp =
@@ -369,30 +372,30 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm, const
         useLearned ? learnedBaseline->subEnergyRatio
                    : (phrase.valid ? 0.7f * phrase.subEnergyRatio + 0.3f * model::kFeatMean[10] : model::kFeatMean[10]);
 
-    const float transientIndex = std::clamp ((shortTerm.attackSharpness - refSharp) / coeffs.sharpNorm +
+    const float transientIndex = clampf ((shortTerm.attackSharpness - refSharp) / coeffs.sharpNorm +
                                              (shortTerm.transientDensity - refTrans) / coeffs.transNorm,
                                          -0.6f, 1.0f);
-    const float targetAttackScale = std::clamp (1.0f + 0.45f * transientIndex * k, 0.65f, 1.60f);
+    const float targetAttackScale = clampf (1.0f + 0.45f * transientIndex * k, 0.65f, 1.60f);
 
-    const float sustainIndex = std::clamp ((refDecay - shortTerm.decayRate) / coeffs.decayNorm +
+    const float sustainIndex = clampf ((refDecay - shortTerm.decayRate) / coeffs.decayNorm +
                                            (shortTerm.subEnergyRatio - refSub) / coeffs.subNorm,
                                        -0.6f, 1.0f);
     const float targetReleaseScale =
-        std::clamp (1.0f + 0.35f * sustainIndex - 0.22f * std::max (0.0f, transientIndex), 0.65f, 1.50f);
+        clampf (1.0f + 0.35f * sustainIndex - 0.22f * std::max (0.0f, transientIndex), 0.65f, 1.50f);
 
     const float targetHpfDelta =
-        baseParams.scHpfHz > 30.0f ? std::clamp ((shortTerm.subEnergyRatio - refSub) * 160.0f * k, 0.0f, 60.0f) : 0.0f;
+        baseParams.scHpfHz > 30.0f ? clampf ((shortTerm.subEnergyRatio - refSub) * 160.0f * k, 0.0f, 60.0f) : 0.0f;
 
     // When closed-loop LUFS matching is off, still provide gentle threshold-ride makeup compensation;
     // when closed-loop LUFS matching is ON, Compressor's BS.1770 servo handles gain directly!
     // More dynamic passage than the baseline (higher crest) -> a little more ratio, less dynamic -> a little less.
     const float refCrest = useLearned ? learnedBaseline->crestDb : (phrase.valid ? phrase.crestDb : shortTerm.crestDb);
-    const float crestIndex = std::clamp ((shortTerm.crestDb - refCrest) / coeffs.crestNorm, -1.0f, 1.0f);
-    const float targetRatioScale = std::clamp (1.0f + coeffs.ratioGain * crestIndex * k, 0.75f, 1.35f);
+    const float crestIndex = clampf ((shortTerm.crestDb - refCrest) / coeffs.crestNorm, -1.0f, 1.0f);
+    const float targetRatioScale = clampf (1.0f + coeffs.ratioGain * crestIndex * k, 0.75f, 1.35f);
 
     const float targetMakeupDelta =
         (cutsPeaks && autoMakeup && !baseParams.autoLufsMatch && !baseParams.extSidechain)
-            ? std::clamp (-targetThreshDelta * (1.0f - 1.0f / std::max (1.1f, baseParams.ratio)) * 0.55f, -2.5f, 2.5f)
+            ? clampf (-targetThreshDelta * (1.0f - 1.0f / std::max (1.1f, baseParams.ratio)) * 0.55f, -2.5f, 2.5f)
             : 0.0f;
 
     const float smooth = coeffs.smooth;
@@ -414,12 +417,12 @@ CompParams AiEngine::combineWithRide (const CompParams& base, const AutoRideOffs
     }
 
     CompParams p = base;
-    p.thresholdDb = std::clamp (base.thresholdDb + ride.thresholdDeltaDb, -60.0f, 0.0f);
-    p.attackMs = std::clamp (base.attackMs * ride.attackScale, 0.01f, 250.0f);
-    p.releaseMs = std::clamp (base.releaseMs * ride.releaseScale, 5.0f, 2500.0f);
-    p.scHpfHz = std::clamp (base.scHpfHz + ride.scHpfDeltaHz, 20.0f, 400.0f);
-    p.makeupDb = std::clamp (base.makeupDb + ride.makeupDeltaDb, -12.0f, 24.0f);
-    p.ratio = std::clamp (1.0f + (base.ratio - 1.0f) * ride.ratioScale, 1.0f, 100.0f);
+    p.thresholdDb = clampf (base.thresholdDb + ride.thresholdDeltaDb, -60.0f, 0.0f);
+    p.attackMs = clampf (base.attackMs * ride.attackScale, 0.01f, 250.0f);
+    p.releaseMs = clampf (base.releaseMs * ride.releaseScale, 5.0f, 2500.0f);
+    p.scHpfHz = clampf (base.scHpfHz + ride.scHpfDeltaHz, 20.0f, 400.0f);
+    p.makeupDb = clampf (base.makeupDb + ride.makeupDeltaDb, -12.0f, 24.0f);
+    p.ratio = clampf (1.0f + (base.ratio - 1.0f) * ride.ratioScale, 1.0f, 100.0f);
     return p;
 }
 
@@ -530,7 +533,7 @@ void AiEngine::refineOnAudio (AiPrediction& pred, float intensity, bool autoMake
 {
     if (pred.smartDucking || numSamples < (std::size_t) (2.0 * sampleRate)) return;
     if (cancel != nullptr && cancel->load (std::memory_order_relaxed)) return;
-    const float target = std::clamp (pred.baseTargetGrDb * std::clamp (intensity, 0.5f, 1.5f), 0.8f, 16.0f);
+    const float target = clampf (pred.baseTargetGrDb * clampf (intensity, 0.5f, 1.5f), 0.8f, 16.0f);
     const float measured = solveTrim (
         pred, target, false, cancel,
         [&] { return measureGrDb (testable (pred, intensity, autoMakeup), left, right, numSamples, sampleRate, cancel); });

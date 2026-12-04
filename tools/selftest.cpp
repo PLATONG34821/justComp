@@ -1853,6 +1853,18 @@ int main()
 
     std::printf ("7. Audit Regression Checks\n");
     {
+        {
+            Compressor c;
+            c.prepare (sr);
+            CompParams p;
+            p.attackMs = p.mix = p.ratio = p.lookaheadMs = std::numeric_limits<float>::quiet_NaN();
+            c.setParams (p, true);
+            const auto& target = c.targetParams();
+            check (target.attackMs == 250.0f && target.mix == 1.0f && target.ratio == 100.0f
+                       && target.lookaheadMs == 20.0f,
+                   "NaN compressor parameters retain the finite upper-bound fallback");
+        }
+
         // 7a. Expand + FET + silence (zero NaN poison and full gate attenuation + clean recovery)
         {
             Compressor c;
