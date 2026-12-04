@@ -17,8 +17,6 @@ inline float linToDb (float lin) { return 20.0f * std::log10 (std::max (lin, min
 
 inline float dbToLin (float db) { return std::pow (10.0f, db * 0.05f); }
 
-inline float clampf (float v, float lo, float hi) { return std::max (lo, std::min (hi, v)); }
-
 inline float sanitizeSample (float x) noexcept
 {
     return std::isfinite (x) ? std::clamp (x, -1.0e6f, 1.0e6f) : 0.0f;
@@ -36,17 +34,6 @@ inline float updatePeakHold (float state, float absX, float releaseAlpha) noexce
     const float decayed = releaseAlpha * state + (1.0f - releaseAlpha) * clamped;
     const float next = clamped >= state ? clamped : decayed;
     return std::isfinite (next) ? std::clamp (next, 0.0f, 1.0e7f) : 0.0f;
-}
-
-bool closeTo (float a, float b, float tol) { return std::fabs (a - b) <= tol; }
-bool nearHz (float a, float b) { return std::fabs (a - b) <= 0.001f * std::max (a, b); }
-
-int nextPow2 (int v)
-{
-    int p = 64;
-    while (p < v)
-        p <<= 1;
-    return p;
 }
 
 // 16 half-octave spectral bands: band 0 = 80 Hz LS/LP, bands 1..14 = symmetric bells/BP, band 15 = 9.62 kHz HS/HP.
@@ -111,16 +98,18 @@ void Compressor::prepare (double sampleRate, int maxChannels)
     paramSmoothCoeff = std::exp (-1.0f / (float) (0.020 * sr));
 
     // Pre-allocate power-of-two circular buffers for max lookahead at max oversampling (zero RT allocs).
-    const int maxLookSamples = nextPow2 ((int) std::ceil (kMaxLookaheadSec * sr * StereoOversampler::kMaxFactor) + 64);
+    const int maxLookSamples =
+        juce::nextPowerOfTwo (std::max (64, (int) std::ceil (kMaxLookaheadSec * sr * StereoOversampler::kMaxFactor) + 64));
     lookDelayL.assign ((std::size_t) maxLookSamples, 0.0f);
     lookDelayR.assign ((std::size_t) maxLookSamples, 0.0f);
     scLookDelayL.assign ((std::size_t) maxLookSamples, 0.0f);
     scLookDelayR.assign ((std::size_t) maxLookSamples, 0.0f);
     lookDelayMask = maxLookSamples - 1;
 
+    const juce::dsp::ProcessSpec stSpec{ sr, 1, 2 };
     const int maxDryAlign = (int) std::ceil (kMaxLookaheadSec * sr) + 128;
     dryAlign.setMaximumDelayInSamples (maxDryAlign);
-    dryAlign.prepare ({ sr, 1, 2 });
+    dryAlign.prepare (stSpec);
     surroundDryAlign.setMaximumDelayInSamples (maxDryAlign);
     surroundDryAlign.prepare ({ sr, 1, static_cast<juce::uint32> (std::clamp (maxChannels, 1, kMaxSurroundCh)) });
 
@@ -128,11 +117,13 @@ void Compressor::prepare (double sampleRate, int maxChannels)
     {
         const int nCh = std::min (maxChannels, kMaxSurroundCh);
         surround.resize ((std::size_t) nCh);
-        for (auto& sc : surround)
-        {
-            sc.lookDelay.assign ((std::size_t) maxLookSamples, 0.0f);
-            sc.scLookDelay.assign ((std::size_t) maxLookSamples, 0.0f);
-        }
+        // Surround lookahead runs at the 1x base rate before upsampling.
+        const int maxSurLookSamples = (int) std::ceil (kMaxLookaheadSec * sr) + 64;
+        const juce::dsp::ProcessSpec surLookSpec{ sr, 1, static_cast<juce::uint32> (nCh) };
+        surroundLookDelay.setMaximumDelayInSamples (maxSurLookSamples);
+        surroundLookDelay.prepare (surLookSpec);
+        surroundScLookDelay.setMaximumDelayInSamples (maxSurLookSamples);
+        surroundScLookDelay.prepare (surLookSpec);
         surOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
         surScOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
         surDryOs.assign ((std::size_t) ((nCh + 1) / 2), StereoOversampler{});
@@ -257,10 +248,11 @@ void Compressor::reset()
     std::fill (lookDelayR.begin(), lookDelayR.end(), 0.0f);
     std::fill (scLookDelayL.begin(), scLookDelayL.end(), 0.0f);
     std::fill (scLookDelayR.begin(), scLookDelayR.end(), 0.0f);
+    lookWritePos = 0;
+    surroundLookDelay.reset();
+    surroundScLookDelay.reset();
     dryAlign.reset();
     surroundDryAlign.reset();
-    lookWritePos = 0;
-    surLookWritePos = 0;
     specControlCounter = 0;
     cachedSpecGr = { 0.0f, 0.0f };
     mastSideHpState = 0.0f;
@@ -306,67 +298,67 @@ void Compressor::reset()
 
 void Compressor::setParams (const CompParams& p, bool snap)
 {
-    target.thresholdDb = clampf (p.thresholdDb, -60.0f, 0.0f);
-    target.ratio = clampf (p.ratio, 1.0f, 100.0f);
-    target.attackMs = clampf (p.attackMs, 0.01f, 250.0f);
-    target.releaseMs = clampf (p.releaseMs, 5.0f, 2500.0f);
-    target.kneeDb = clampf (p.kneeDb, 0.0f, 60.0f);
-    target.scHpfHz = clampf (p.scHpfHz, 20.0f, 400.0f);
-    target.inputGainDb = clampf (p.inputGainDb, -24.0f, 24.0f);
-    target.makeupDb = clampf (p.makeupDb, -12.0f, 24.0f);
-    target.outputGainDb = clampf (p.outputGainDb, -24.0f, 24.0f);
-    target.mix = clampf (p.mix, 0.0f, 1.0f);
+    target.thresholdDb = std::clamp (p.thresholdDb, -60.0f, 0.0f);
+    target.ratio = std::clamp (p.ratio, 1.0f, 100.0f);
+    target.attackMs = std::clamp (p.attackMs, 0.01f, 250.0f);
+    target.releaseMs = std::clamp (p.releaseMs, 5.0f, 2500.0f);
+    target.kneeDb = std::clamp (p.kneeDb, 0.0f, 60.0f);
+    target.scHpfHz = std::clamp (p.scHpfHz, 20.0f, 400.0f);
+    target.inputGainDb = std::clamp (p.inputGainDb, -24.0f, 24.0f);
+    target.makeupDb = std::clamp (p.makeupDb, -12.0f, 24.0f);
+    target.outputGainDb = std::clamp (p.outputGainDb, -24.0f, 24.0f);
+    target.mix = std::clamp (p.mix, 0.0f, 1.0f);
     target.style = (CompStyle) std::clamp ((int) p.style, 0, kNumStyles - 1);
-    target.lookaheadMs = clampf (p.lookaheadMs, -20.0f, 20.0f);
-    target.stereoLink = clampf (p.stereoLink, 0.0f, 1.0f);
+    target.lookaheadMs = std::clamp (p.lookaheadMs, -20.0f, 20.0f);
+    target.stereoLink = std::clamp (p.stereoLink, 0.0f, 1.0f);
     target.oversamplingOrder = std::clamp (p.oversamplingOrder, 0, StereoOversampler::kMaxOrder);
     target.softClip = p.softClip;
-    target.clipCeilingDb = clampf (p.clipCeilingDb, -12.0f, 0.0f);
+    target.clipCeilingDb = std::clamp (p.clipCeilingDb, -12.0f, 0.0f);
     target.autoLufsMatch = p.autoLufsMatch;
     target.extSidechain = p.extSidechain;
     target.midiSidechain = p.midiSidechain;
     target.bypass = p.bypass;
     target.mode = p.mode;
-    target.holdMs = clampf (p.holdMs, 0.0f, 500.0f);
-    target.rangeDb = clampf (p.rangeDb, 0.0f, 48.0f);
-    target.floorDb = clampf (p.floorDb, -96.0f, -30.0f);
-    target.rmsMix = clampf (p.rmsMix, 0.0f, 1.0f);
-    target.rmsLengthMs = clampf (p.rmsLengthMs, 1.0f, 300.0f);
-    target.scGainDb = clampf (p.scGainDb, -24.0f, 24.0f);
-    target.scLpfHz = clampf (p.scLpfHz, 1000.0f, 20000.0f);
-    target.scBellHz = clampf (p.scBellHz, 100.0f, 12000.0f);
-    target.scBellDb = clampf (p.scBellDb, -18.0f, 18.0f);
-    target.scBellQ = clampf (p.scBellQ, 0.3f, 8.0f);
+    target.holdMs = std::clamp (p.holdMs, 0.0f, 500.0f);
+    target.rangeDb = std::clamp (p.rangeDb, 0.0f, 48.0f);
+    target.floorDb = std::clamp (p.floorDb, -96.0f, -30.0f);
+    target.rmsMix = std::clamp (p.rmsMix, 0.0f, 1.0f);
+    target.rmsLengthMs = std::clamp (p.rmsLengthMs, 1.0f, 300.0f);
+    target.scGainDb = std::clamp (p.scGainDb, -24.0f, 24.0f);
+    target.scLpfHz = std::clamp (p.scLpfHz, 1000.0f, 20000.0f);
+    target.scBellHz = std::clamp (p.scBellHz, 100.0f, 12000.0f);
+    target.scBellDb = std::clamp (p.scBellDb, -18.0f, 18.0f);
+    target.scBellQ = std::clamp (p.scBellQ, 0.3f, 8.0f);
     target.scHpfSlope = std::clamp (p.scHpfSlope, 0, 2);
     target.scLpfSlope = std::clamp (p.scLpfSlope, 0, 2);
-    target.scBell2Hz = clampf (p.scBell2Hz, 40.0f, 16000.0f);
-    target.scBell2Db = clampf (p.scBell2Db, -18.0f, 18.0f);
-    target.scBell2Q = clampf (p.scBell2Q, 0.3f, 8.0f);
-    target.scShelfHz = clampf (p.scShelfHz, 1000.0f, 16000.0f);
-    target.scShelfDb = clampf (p.scShelfDb, -18.0f, 18.0f);
+    target.scBell2Hz = std::clamp (p.scBell2Hz, 40.0f, 16000.0f);
+    target.scBell2Db = std::clamp (p.scBell2Db, -18.0f, 18.0f);
+    target.scBell2Q = std::clamp (p.scBell2Q, 0.3f, 8.0f);
+    target.scShelfHz = std::clamp (p.scShelfHz, 1000.0f, 16000.0f);
+    target.scShelfDb = std::clamp (p.scShelfDb, -18.0f, 18.0f);
     target.stereoMode = (p.stereoMode == StereoMode::LR && p.midSide) ? StereoMode::MS : p.stereoMode;
     target.midSide = (target.stereoMode != StereoMode::LR);
     target.listen = p.listen;
     target.autoRelease = p.autoRelease;
     target.feedback = p.feedback;
-    target.spectral = clampf (p.spectral, 0.0f, 1.0f);
+    target.spectral = std::clamp (p.spectral, 0.0f, 1.0f);
     target.minPhaseOs = p.minPhaseOs;
-    target.driveDb = clampf (p.driveDb, 0.0f, 24.0f);
+    target.driveDb = std::clamp (p.driveDb, 0.0f, 24.0f);
     target.character = (Character) std::clamp ((int) p.character, 0, kNumCharacters - 1);
     target.drivePre = p.drivePre;
     target.truePeakCeiling = p.truePeakCeiling;
-    target.specLowHz = clampf (p.specLowHz, 20.0f, 2000.0f);
-    target.specHighHz = clampf (p.specHighHz, 1000.0f, 20000.0f);
-    target.specTiltDb = clampf (p.specTiltDb, -3.0f, 3.0f);
-    target.specSelectivity = clampf (p.specSelectivity, 0.0f, 1.0f);
-    target.peakReleaseMs = clampf (p.peakReleaseMs, 0.0f, 1000.0f);
-    target.rmsReleaseMs = clampf (p.rmsReleaseMs, 0.0f, 5000.0f);
-    target.crestDb = clampf (p.crestDb, 2.0f, 20.0f);
+    target.specLowHz = std::clamp (p.specLowHz, 20.0f, 2000.0f);
+    target.specHighHz = std::clamp (p.specHighHz, 1000.0f, 20000.0f);
+    target.specTiltDb = std::clamp (p.specTiltDb, -3.0f, 3.0f);
+    target.specSelectivity = std::clamp (p.specSelectivity, 0.0f, 1.0f);
+    target.peakReleaseMs = std::clamp (p.peakReleaseMs, 0.0f, 1000.0f);
+    target.rmsReleaseMs = std::clamp (p.rmsReleaseMs, 0.0f, 5000.0f);
+    target.crestDb = std::clamp (p.crestDb, 2.0f, 20.0f);
     crestThresholdLin = dbToLin (target.crestDb);
-    if (!specWeightsValid || !closeTo (target.specLowHz, specWeightsFor.specLowHz, 0.01f) ||
-        !closeTo (target.specHighHz, specWeightsFor.specHighHz, 0.01f) ||
-        !closeTo (target.specTiltDb, specWeightsFor.specTiltDb, 1.0e-4f) ||
-        !closeTo (target.specSelectivity, specWeightsFor.specSelectivity, 1.0e-4f))
+    if (!specWeightsValid || !juce::isWithin (target.specLowHz, specWeightsFor.specLowHz, 0.01f) ||
+        !juce::isWithin (target.specHighHz, specWeightsFor.specHighHz, 0.01f) ||
+        !juce::isWithin (target.specTiltDb, specWeightsFor.specTiltDb, 1.0e-4f) ||
+        !juce::isWithin (target.specSelectivity, specWeightsFor.specSelectivity, 1.0e-4f))
         updateSpectralWeights();
 
     if (target.lookaheadMs >= 0.0f)
@@ -433,7 +425,7 @@ std::array<float, 16> Compressor::spectralCutsDb() const
     auto take = [&out] (const SpectralChannel& sp)
     {
         for (std::size_t b = 0; b < out.size(); ++b)
-            out[b] = std::max (out[b], -linToDb (std::max (sp.gainLin[b], 1.0e-3f)));
+            out[b] = std::max (out[b], -juce::Decibels::gainToDecibels (sp.gainLin[b], -60.0f));
     };
     if (!lastUsedSurround || surround.empty())
     {
@@ -655,12 +647,15 @@ bool Compressor::scEqNeedsUpdate (double rate) const
 {
     const auto& a = target;
     const auto& b = scDesigned;
-    return std::fabs (rate - lastScRate) > 1.0 || !nearHz (a.scHpfHz, b.scHpfHz) || !nearHz (a.scLpfHz, b.scLpfHz) ||
-           a.scHpfSlope != b.scHpfSlope || a.scLpfSlope != b.scLpfSlope || !nearHz (a.scBellHz, b.scBellHz) ||
-           !closeTo (a.scBellDb, b.scBellDb, 0.02f) || !closeTo (a.scBellQ, b.scBellQ, 0.005f) ||
-           !nearHz (a.scBell2Hz, b.scBell2Hz) || !closeTo (a.scBell2Db, b.scBell2Db, 0.02f) ||
-           !closeTo (a.scBell2Q, b.scBell2Q, 0.005f) || !nearHz (a.scShelfHz, b.scShelfHz) ||
-           !closeTo (a.scShelfDb, b.scShelfDb, 0.02f);
+    const auto hzTol = juce::relativeTolerance (0.001f);
+    return std::fabs (rate - lastScRate) > 1.0 || !juce::approximatelyEqual (a.scHpfHz, b.scHpfHz, hzTol) ||
+           !juce::approximatelyEqual (a.scLpfHz, b.scLpfHz, hzTol) || a.scHpfSlope != b.scHpfSlope ||
+           a.scLpfSlope != b.scLpfSlope || !juce::approximatelyEqual (a.scBellHz, b.scBellHz, hzTol) ||
+           !juce::isWithin (a.scBellDb, b.scBellDb, 0.02f) || !juce::isWithin (a.scBellQ, b.scBellQ, 0.005f) ||
+           !juce::approximatelyEqual (a.scBell2Hz, b.scBell2Hz, hzTol) ||
+           !juce::isWithin (a.scBell2Db, b.scBell2Db, 0.02f) || !juce::isWithin (a.scBell2Q, b.scBell2Q, 0.005f) ||
+           !juce::approximatelyEqual (a.scShelfHz, b.scShelfHz, hzTol) ||
+           !juce::isWithin (a.scShelfDb, b.scShelfDb, 0.02f);
 }
 
 void Compressor::updateSidechainFilters (double effectiveSr)
@@ -768,7 +763,7 @@ float Compressor::computeGainReductionDb (float inputDb, float thresholdDb, floa
     if (style == CompStyle::VariMu)
     {
         const float halfKnee = 0.5f * effKnee;
-        const float drive = clampf ((over + halfKnee) / (18.0f + halfKnee), 0.0f, 1.0f);
+        const float drive = std::clamp ((over + halfKnee) / (18.0f + halfKnee), 0.0f, 1.0f);
         const float gr = computeGainReductionDb (inputDb, thresholdDb, ratio, effKnee, CompStyle::Clean);
         return gr * (0.45f + 0.55f * drive);
     }
@@ -802,7 +797,7 @@ float Compressor::computeGainChangeDb (float inputDb, const CompParams& p)
     };
     const float over = inputDb - p.thresholdDb;
     const float lift = p.ratio >= 99.5f ? 1.0f : (1.0f - 1.0f / std::max (1.0f, p.ratio));
-    const float floorFade = clampf ((inputDb - p.floorDb) / 12.0f, 0.0f, 1.0f);
+    const float floorFade = std::clamp ((inputDb - p.floorDb) / 12.0f, 0.0f, 1.0f);
 
     float g = 0.0f;
     switch (p.mode)
@@ -827,13 +822,13 @@ float Compressor::computeGainChangeDb (float inputDb, const CompParams& p)
 
     const float boostCap = std::min (p.rangeDb, 24.0f);
     const float cutCap = p.rangeDb >= 47.95f ? 120.0f : p.rangeDb;
-    return clampf (g, -boostCap, cutCap);
+    return std::clamp (g, -boostCap, cutCap);
 }
 
 float Compressor::estimateAutoMakeupDb (float thresholdDb, float ratio, float kneeDb, float refLevelDb)
 {
     const float grAtRef = computeGainReductionDb (refLevelDb, thresholdDb, ratio, kneeDb, CompStyle::Clean);
-    return clampf (grAtRef * 0.68f, 0.0f, 18.0f);
+    return std::clamp (grAtRef * 0.68f, 0.0f, 18.0f);
 }
 
 float Compressor::softClipSample (float x, float ceilingDb)
@@ -941,7 +936,7 @@ float Compressor::transformer (float x, AnalogState& st, float core, float hyst)
     // phi = 1 at 0 dBFS / 40 Hz.
     constexpr float hw = 0.05f; // hysteresis width (flux units)
     st.phi = st.phi * xfLeak + xfInt * x;
-    st.play = clampf (st.play, st.phi - hw, st.phi + hw);
+    st.play = std::clamp (st.play, st.phi - hw, st.phi + hw);
     const float h = core * (st.phi - std::tanh (st.phi)) + hyst * (st.phi - st.play);
     return x - h;
 }
@@ -1111,9 +1106,9 @@ void Compressor::updateSpectralWeights()
         specDetWeight[(std::size_t) b] = 2.0f * std::pow (10.0f, 0.1f * tiltDb);
         // Bands outside [low, high] fade out over half an octave.
         float w = 1.0f;
-        if (fc < target.specLowHz) w = clampf (1.0f - 2.0f * std::log2 (target.specLowHz / fc), 0.0f, 1.0f);
+        if (fc < target.specLowHz) w = std::clamp (1.0f - 2.0f * std::log2 (target.specLowHz / fc), 0.0f, 1.0f);
         if (fc > target.specHighHz)
-            w = std::min (w, clampf (1.0f - 2.0f * std::log2 (fc / target.specHighHz), 0.0f, 1.0f));
+            w = std::min (w, std::clamp (1.0f - 2.0f * std::log2 (fc / target.specHighHz), 0.0f, 1.0f));
         specCutWeight[(std::size_t) b] = w;
     }
 }
@@ -1167,14 +1162,14 @@ float Compressor::spectralUpdateTargets (SpectralChannel& sp, bool extSpectralDu
             const float overThr = std::max (0.0f, bandDb[b] - (sThresholdDb - 6.0f));
             cutDb = std::min (pokeDb, overThr) * slope * sSpectral * 1.45f;
         }
-        cutDb = clampf (cutDb * specCutWeight[bi], 0.0f, capDb);
+        cutDb = std::clamp (cutDb * specCutWeight[bi], 0.0f, capDb);
         chMaxCut = std::max (chMaxCut, cutDb);
         const float tgtLin = dbToLin (-cutDb);
         const float c = tgtLin < sp.gainLin[bi] ? attC : relC;
         const float c4 = c * c * c * c;
         sp.gainLin[bi] = c4 * sp.gainLin[bi] + (1.0f - c4) * tgtLin;
 
-        const double G = (double) clampf (sp.gainLin[bi], 0.06f, 1.0f);
+        const double G = (double) std::clamp (sp.gainLin[bi], 0.06f, 1.0f);
         if (G > 0.9995)
         {
             sp.eqSvf[bi].c = specUnityEqCoeffs[bi];
@@ -1387,7 +1382,7 @@ float Compressor::computeDynamicGrSample (int, ChannelEnvelope& e, float detDb, 
         {
             e.autoRelCharge *= autoChargeIdle;
         }
-        e.autoRelCharge = clampf (e.autoRelCharge, 0.0f, 0.85f);
+        e.autoRelCharge = std::clamp (e.autoRelCharge, 0.0f, 0.85f);
         return (1.0f - e.autoRelCharge) * e.fastGrDb + e.autoRelCharge * e.slowGrDb;
     }
 
@@ -1395,9 +1390,9 @@ float Compressor::computeDynamicGrSample (int, ChannelEnvelope& e, float detDb, 
     {
         // 3-stage optical T4B memory cell: fast + slow + long 2.5 s tail under sustained compression.
         const float charge = std::fabs (rawGr) > 1.0f ? optoChargeUp : optoChargeDown;
-        e.optoMemory = clampf (e.optoMemory + charge, 0.15f, 0.46f);
+        e.optoMemory = std::clamp (e.optoMemory + charge, 0.15f, 0.46f);
         const float fastSlow = (1.0f - e.optoMemory) * e.fastGrDb + e.optoMemory * e.slowGrDb;
-        const float tailMix = clampf ((e.optoMemory - 0.15f) * 0.80f, 0.0f, 0.25f);
+        const float tailMix = std::clamp ((e.optoMemory - 0.15f) * 0.80f, 0.0f, 0.25f);
         return (1.0f - tailMix) * fastSlow + tailMix * e.optoTailGrDb;
     }
 
@@ -1596,8 +1591,8 @@ void Compressor::processSingleSampleAtRate (float dryL, float dryR, float scInL,
     const float compL = delayedL * dbToLin (-grCh[0]);
     const float compR = delayedR * dbToLin (-grCh[1]);
 
-    env[0].fbPrevOut = clampf (compL, -4.0f, 4.0f);
-    env[1].fbPrevOut = clampf (compR, -4.0f, 4.0f);
+    env[0].fbPrevOut = std::clamp (compL, -4.0f, 4.0f);
+    env[1].fbPrevOut = std::clamp (compR, -4.0f, 4.0f);
 
     grDbOutL = grCh[0];
     grDbOutR = grCh[1];
@@ -1884,7 +1879,7 @@ BlockMeters Compressor::process (float* left, float* right, std::size_t numSampl
                 float desiredDb = (float) (10.0 * std::log10 ((lufsInPower + 1.0e-9) / (lufsCompPower + 1.0e-9)));
                 const float clipHead = target.softClip ? (sClipCeilingDb + 1.9f) : -0.4f;
                 const float maxHeadroomDb = clipHead - linToDb (recentCompPeak);
-                desiredDb = clampf (std::min (desiredDb, std::max (0.0f, maxHeadroomDb)), -6.0f, 18.0f);
+                desiredDb = std::clamp (std::min (desiredDb, std::max (0.0f, maxHeadroomDb)), -6.0f, 18.0f);
                 lufsTrimDb = trimSmooth * lufsTrimDb + (1.0f - trimSmooth) * desiredDb;
             }
         }
@@ -1996,12 +1991,10 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
     const bool surScLookActive = activeNegLookaheadSamplesBase > 0;
     const bool surDryDelayActive = totalDryDelay > 0;
     const bool surExtScOsActive = separateSc && factor > 1;
-    if (surLookActive && !prevSurLookActive)
-        for (auto& sc : surround)
-            std::fill (sc.lookDelay.begin(), sc.lookDelay.end(), 0.0f);
-    if (surScLookActive && !prevSurScLookActive)
-        for (auto& sc : surround)
-            std::fill (sc.scLookDelay.begin(), sc.scLookDelay.end(), 0.0f);
+    if (surLookActive && !prevSurLookActive) surroundLookDelay.reset();
+    surroundLookDelay.setDelay ((float) activeLookaheadSamplesBase);
+    if (surScLookActive && !prevSurScLookActive) surroundScLookDelay.reset();
+    surroundScLookDelay.setDelay ((float) activeNegLookaheadSamplesBase);
     if (surDryDelayActive && !prevSurDryDelayActive) surroundDryAlign.reset();
     surroundDryAlign.setDelay ((float) totalDryDelay);
     if (tpOn && !prevTpActive) tpLimiter.reset();
@@ -2101,20 +2094,29 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
             float delayed = proc;
             if (activeLookaheadSamplesBase > 0)
             {
-                sc.lookDelay[(std::size_t) surLookWritePos] = proc;
-                delayed = sc.lookDelay[(std::size_t) ((surLookWritePos - activeLookaheadSamplesBase) & lookDelayMask)];
+                surroundLookDelay.pushSample (ch, proc);
+                delayed = surroundLookDelay.popSample (ch);
             }
             if (activeNegLookaheadSamplesBase > 0)
             {
-                sc.scLookDelay[(std::size_t) surLookWritePos] = scVal;
-                scVal =
-                    sc.scLookDelay[(std::size_t) ((surLookWritePos - activeNegLookaheadSamplesBase) & lookDelayMask)];
+                surroundScLookDelay.pushSample (ch, scVal);
+                scVal = surroundScLookDelay.popSample (ch);
             }
             mainIn[ch] = delayed;
             scIn[ch] = scVal;
         }
-        if (activeLookaheadSamplesBase > 0 || activeNegLookaheadSamplesBase > 0)
-            surLookWritePos = (surLookWritePos + 1) & lookDelayMask;
+        if (surLookActive)
+            for (int ch = nCh; ch < (int) surround.size(); ++ch)
+            {
+                surroundLookDelay.pushSample (ch, 0.0f);
+                (void) surroundLookDelay.popSample (ch);
+            }
+        if (surScLookActive)
+            for (int ch = nCh; ch < (int) surround.size(); ++ch)
+            {
+                surroundScLookDelay.pushSample (ch, 0.0f);
+                (void) surroundScLookDelay.popSample (ch);
+            }
 
         // 2. Upsample (one stereo oversampler per channel pair)
         for (int ch = 0; ch < nCh; ++ch)
@@ -2204,7 +2206,7 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
                 float x = upMain[ch][k];
                 if (target.drivePre) x = driveStage (x, sc.env, adaa);
                 const float comp = x * dbToLin (-gr);
-                sc.env.fbPrevOut = clampf (comp, -4.0f, 4.0f);
+                sc.env.fbPrevOut = std::clamp (comp, -4.0f, 4.0f);
                 if (std::fabs (gr) > std::fabs (grVis[ch])) grVis[ch] = gr;
 
                 const float styled = saturateStyle (comp, x, ch, sc.env, target.style, gr, adaa);
@@ -2305,7 +2307,7 @@ BlockMeters Compressor::processMulti (float* const* channels, int numChannels, s
                 }
                 float desiredDb = (float) (10.0 * std::log10 ((surLufsInPower + 1.0e-9) / (surLufsCompPower + 1.0e-9)));
                 const float clipHead = target.softClip ? (sClipCeilingDb + 1.9f) : -0.4f;
-                desiredDb = clampf (std::min (desiredDb, std::max (0.0f, clipHead - linToDb (surRecentCompPeak))),
+                desiredDb = std::clamp (std::min (desiredDb, std::max (0.0f, clipHead - linToDb (surRecentCompPeak))),
                                     -6.0f, 18.0f);
                 lufsTrimDb = trimSmooth * lufsTrimDb + (1.0f - trimSmooth) * desiredDb;
             }

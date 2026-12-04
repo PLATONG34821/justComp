@@ -190,12 +190,13 @@ private:
     /** Saved with every session and preset ("stateVersion"); raise it, and migrate in applyStateXml, when the
         meaning of a saved property changes. Sessions saved before it existed have none (read as 0). */
     static constexpr int kStateVersion = 1;
+    juce::ValueTree createStateTree();
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
     void restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio);
     int currentProgram = 0;
     int activeAbSlot = 0;
-    std::array<std::unique_ptr<juce::XmlElement>, 2> abSlots{};
+    std::array<juce::ValueTree, 2> abSlots{};
 
     juce::UndoManager undoManager{ 30000, 30 };
     juce::AudioProcessorValueTreeState apvts;

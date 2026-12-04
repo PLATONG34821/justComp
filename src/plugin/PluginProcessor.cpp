@@ -600,7 +600,7 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int maxChunk = std::max (1, (int) midiTrigBuf.size());
     const int minHold = std::max (1, (int) (0.010 * srNow));
     const double beatsPerSample = bpm / (60.0 * srNow);
-    const float mainGain = std::pow (10.0f, base.inputGainDb * 0.05f);
+    const float mainGain = juce::Decibels::decibelsToGain (base.inputGainDb);
     const float scGain = useExtSc ? 1.0f : mainGain;
 
     justcomp::BlockMeters m{};
@@ -627,30 +627,21 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 midiTrigBuf[(std::size_t) pos] = active ? midiTrigVel : 0.0f;
                 if (midiTrigHoldSamples > 0) --midiTrigHoldSamples;
             }
-            const auto* d = meta.data;
-            const int sz = meta.numBytes;
-            if (sz >= 2)
+            if (meta.data != nullptr && meta.numBytes > 0 && meta.data[0] >= 0x80 && meta.data[0] < 0xF0 &&
+                juce::MidiMessage::getMessageLengthFromFirstByte (meta.data[0]) == meta.numBytes)
             {
-                const int status = d[0] & 0xF0;
-                if (status == 0x90)
+                const auto msg = meta.getMessage();
+                if (msg.isNoteOn())
                 {
-                    const int vel = sz >= 3 ? (d[2] & 0x7F) : 0;
-                    if (vel > 0)
-                    {
-                        ++midiHeldNotes;
-                        midiTrigVel = 0.25f + 0.75f * ((float) vel / 127.0f);
-                        midiTrigHoldSamples = minHold;
-                    }
-                    else
-                    {
-                        midiHeldNotes = std::max (0, midiHeldNotes - 1);
-                    }
+                    ++midiHeldNotes;
+                    midiTrigVel = 0.25f + 0.75f * msg.getFloatVelocity();
+                    midiTrigHoldSamples = minHold;
                 }
-                else if (status == 0x80)
+                else if (msg.isNoteOff())
                 {
                     midiHeldNotes = std::max (0, midiHeldNotes - 1);
                 }
-                else if (status == 0xB0 && sz >= 3 && (d[1] == 120 || d[1] == 123))
+                else if (msg.isAllSoundOff() || msg.isAllNotesOff())
                 {
                     midiHeldNotes = 0;
                     midiTrigHoldSamples = 0;
@@ -688,8 +679,9 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             const float* fifoSrcR =
                 useExtSc ? ((extScR != nullptr ? extScR : extScL) + offset)
                          : ((right != nullptr ? right : left) + offset);
-            int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-            audioFifo.prepareToWrite (chunk, s1, n1, s2, n2);
+            const auto scope = audioFifo.write (chunk);
+            const int s1 = scope.startIndex1, n1 = scope.blockSize1;
+            const int s2 = scope.startIndex2, n2 = scope.blockSize2;
             // Reserve stream positions before copying so Start can exclude a block already being written.
             fifoWritePosition.fetch_add ((std::uint64_t) (n1 + n2), std::memory_order_release);
 
@@ -725,18 +717,25 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 const float normR = sumWR > 0.0f ? (mainGain / sumWR) : 0.0f;
                 auto copySurround = [&] (int dstOff, int srcOff, int count)
                 {
-                    for (int i = 0; i < count; ++i)
+                    if (count <= 0) return;
+                    auto* dstL = fifoL.data() + dstOff;
+                    auto* dstR = fifoR.data() + dstOff;
+                    juce::FloatVectorOperations::clear (dstL, count);
+                    for (int c = 0; c < activeCh; ++c)
+                        if (wL[c] > 0.0f)
+                            juce::FloatVectorOperations::addWithMultiply (dstL, mainPtrs[c] + srcOff, wL[c] * normL,
+                                                                          count);
+                    if (sumWR > 0.0f)
                     {
-                        float accL = 0.0f, accR = 0.0f;
-                        const int si = srcOff + i;
+                        juce::FloatVectorOperations::clear (dstR, count);
                         for (int c = 0; c < activeCh; ++c)
-                        {
-                            const float v = mainPtrs[c][si];
-                            accL += v * wL[c];
-                            accR += v * wR[c];
-                        }
-                        fifoL[(std::size_t) (dstOff + i)] = accL * normL;
-                        fifoR[(std::size_t) (dstOff + i)] = sumWR > 0.0f ? (accR * normR) : (accL * normL);
+                            if (wR[c] > 0.0f)
+                                juce::FloatVectorOperations::addWithMultiply (dstR, mainPtrs[c] + srcOff,
+                                                                              wR[c] * normR, count);
+                    }
+                    else
+                    {
+                        juce::FloatVectorOperations::copy (dstR, dstL, count);
                     }
                 };
                 copySurround (s1, 0, n1);
@@ -744,18 +743,17 @@ void justCompProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             }
             else
             {
-                for (int i = 0; i < n1; ++i)
+                if (n1 > 0)
                 {
-                    fifoL[(std::size_t) (s1 + i)] = fifoSrcL[i] * scGain;
-                    fifoR[(std::size_t) (s1 + i)] = fifoSrcR[i] * scGain;
+                    juce::FloatVectorOperations::copyWithMultiply (fifoL.data() + s1, fifoSrcL, scGain, n1);
+                    juce::FloatVectorOperations::copyWithMultiply (fifoR.data() + s1, fifoSrcR, scGain, n1);
                 }
-                for (int i = 0; i < n2; ++i)
+                if (n2 > 0)
                 {
-                    fifoL[(std::size_t) (s2 + i)] = fifoSrcL[n1 + i] * scGain;
-                    fifoR[(std::size_t) (s2 + i)] = fifoSrcR[n1 + i] * scGain;
+                    juce::FloatVectorOperations::copyWithMultiply (fifoL.data() + s2, fifoSrcL + n1, scGain, n2);
+                    juce::FloatVectorOperations::copyWithMultiply (fifoR.data() + s2, fifoSrcR + n1, scGain, n2);
                 }
             }
-            audioFifo.finishedWrite (n1 + n2);
 
             const float* scRingL = useMidiSc ? midiTrigBuf.data() : fifoSrcL;
             const float* scRingR = useMidiSc ? midiTrigBuf.data() : fifoSrcR;
@@ -944,18 +942,16 @@ void justCompProcessor::redo()
 
 void justCompProcessor::toggleAbSlot()
 {
-    abSlots[(std::size_t) activeAbSlot] = createStateXml();
+    abSlots[(std::size_t) activeAbSlot] = createStateTree();
     const int next = 1 - activeAbSlot;
     activeAbSlot = next;
-    if (abSlots[(std::size_t) next] == nullptr)
+    const auto& tree = abSlots[(std::size_t) next];
+    if (!tree.isValid())
     {
-        abSlots[(std::size_t) next] = createStateXml();
+        abSlots[(std::size_t) next] = createStateTree();
         sendChangeMessage();
         return;
     }
-
-    const auto tree = juce::ValueTree::fromXml (*abSlots[(std::size_t) next]);
-    if (!tree.isValid()) return;
 
     suppressIntensityCallback.fetch_add (1, std::memory_order_acq_rel);
     invalidateLearn();
@@ -980,7 +976,7 @@ void justCompProcessor::toggleAbSlot()
 
 void justCompProcessor::copyAbSlot()
 {
-    abSlots[(std::size_t) (1 - activeAbSlot)] = createStateXml();
+    abSlots[(std::size_t) (1 - activeAbSlot)] = createStateTree();
     sendChangeMessage();
 }
 
@@ -1214,14 +1210,11 @@ void justCompProcessor::run()
         const bool reconfigured = analyzerNeedsPrepare.exchange (false, std::memory_order_acq_rel);
         if (reconfigured)
         {
-            // Drain stale samples on the reader thread instead of resetting the FIFO from prepareToPlay.
-            const int stale = audioFifo.getNumReady();
-            if (stale > 0)
+            // Drain stale stream samples on the reader thread instead of resetting the FIFO from prepareToPlay.
+            if (const int stale = audioFifo.getNumReady(); stale > 0)
             {
-                int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-                audioFifo.prepareToRead (stale, s1, n1, s2, n2);
-                audioFifo.finishedRead (n1 + n2);
-                fifoReadPosition += (std::uint64_t) (n1 + n2);
+                const auto drained = audioFifo.read (stale);
+                fifoReadPosition += (std::uint64_t) (drained.blockSize1 + drained.blockSize2);
             }
             captureRate = currentSampleRate.load (std::memory_order_relaxed);
             analyzer.prepare (captureRate);
@@ -1259,22 +1252,24 @@ void justCompProcessor::run()
         while (ready > 0 && !threadShouldExit() && generation == learnGeneration.load (std::memory_order_acquire))
         {
             const int chunk = std::min (ready, (int) tempL.size());
-            int s1 = 0, n1 = 0, s2 = 0, n2 = 0;
-            audioFifo.prepareToRead (chunk, s1, n1, s2, n2);
-            if (n1 > 0)
+            std::size_t samples = 0;
+            std::uint64_t firstPosition = 0;
             {
-                std::copy_n (fifoL.data() + s1, n1, tempL.data());
-                std::copy_n (fifoR.data() + s1, n1, tempR.data());
+                const auto scope = audioFifo.read (chunk);
+                if (scope.blockSize1 > 0)
+                {
+                    std::copy_n (fifoL.data() + scope.startIndex1, scope.blockSize1, tempL.data());
+                    std::copy_n (fifoR.data() + scope.startIndex1, scope.blockSize1, tempR.data());
+                }
+                if (scope.blockSize2 > 0)
+                {
+                    std::copy_n (fifoL.data() + scope.startIndex2, scope.blockSize2, tempL.data() + scope.blockSize1);
+                    std::copy_n (fifoR.data() + scope.startIndex2, scope.blockSize2, tempR.data() + scope.blockSize1);
+                }
+                samples = (std::size_t) (scope.blockSize1 + scope.blockSize2);
+                firstPosition = fifoReadPosition;
+                fifoReadPosition += samples;
             }
-            if (n2 > 0)
-            {
-                std::copy_n (fifoL.data() + s2, n2, tempL.data() + n1);
-                std::copy_n (fifoR.data() + s2, n2, tempR.data() + n1);
-            }
-            const auto samples = (std::size_t) (n1 + n2);
-            const auto firstPosition = fifoReadPosition;
-            fifoReadPosition += samples;
-            audioFifo.finishedRead (n1 + n2);
             completedFrames += analyzer.pushSamples (tempL.data(), tempR.data(), samples);
             ready = audioFifo.getNumReady();
 
@@ -1290,12 +1285,13 @@ void justCompProcessor::run()
                 completedLearnFrames += learnAnalyzer.pushSamples (left, right, captureSamples);
 
                 // Retain the audible portion to test the candidate compressor settings afterwards.
-                if (learnAudioPendingL.size() < (std::size_t) (15.0 * captureRate))
+                if (learnAudioPendingL.size() < (std::size_t) (15.0 * captureRate) && captureSamples > 0)
                 {
-                    float peak = 0.0f;
-                    for (std::size_t i = 0; i < captureSamples; ++i)
-                        peak = std::max ({ peak, std::fabs (left[i]), std::fabs (right[i]) });
-                    if (peak > 0.00126f)
+                    const auto mmL = juce::FloatVectorOperations::findMinAndMax (left, captureSamples);
+                    const auto mmR = juce::FloatVectorOperations::findMinAndMax (right, captureSamples);
+                    const float peak = std::max ({ std::fabs (mmL.getStart()), std::fabs (mmL.getEnd()),
+                                                   std::fabs (mmR.getStart()), std::fabs (mmR.getEnd()) });
+                    if (peak > juce::Decibels::decibelsToGain (-58.0f))
                     {
                         learnAudioPendingL.insert (learnAudioPendingL.end(), left, left + captureSamples);
                         learnAudioPendingR.insert (learnAudioPendingR.end(), right, right + captureSamples);
@@ -1763,7 +1759,7 @@ void justCompProcessor::getStateInformation (juce::MemoryBlock& destData)
     copyXmlToBinary (*createStateXml(), destData);
 }
 
-std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
+juce::ValueTree justCompProcessor::createStateTree()
 {
     auto tree = apvts.copyState();
     for (auto* param : getParameters())
@@ -1846,7 +1842,12 @@ std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
             tree.setProperty ("ai_base_os", base.oversamplingOrder, nullptr);
         }
     }
-    return tree.createXml();
+    return tree;
+}
+
+std::unique_ptr<juce::XmlElement> justCompProcessor::createStateXml()
+{
+    return createStateTree().createXml();
 }
 
 void justCompProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -2400,7 +2401,7 @@ void justCompProcessor::stepPreset (int delta)
                 }
     }
     if (cur < 0) cur = 0;
-    const int next = ((cur + delta) % total + total) % total;
+    const int next = juce::negativeAwareModulo (cur + delta, total);
     if (next < nFactory)
         selectFactoryPreset (next);
     else

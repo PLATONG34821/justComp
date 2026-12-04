@@ -414,8 +414,6 @@ private:
     {
         ChannelEnvelope env{};
         std::array<DoubleSvf, kMaxScSections> scSec{};
-        std::vector<float> lookDelay;
-        std::vector<float> scLookDelay;
         TruePeakChannel tp{};
         Biquad kwFinalShelf{}, kwFinalHp{};
         Biquad kwInShelf{}, kwInHp{}, kwOutShelf{}, kwOutHp{};
@@ -431,8 +429,6 @@ private:
                 s.reset();
             for (auto& s : scSec)
                 s.reset();
-            std::fill (lookDelay.begin(), lookDelay.end(), 0.0f);
-            std::fill (scLookDelay.begin(), scLookDelay.end(), 0.0f);
             tp.reset();
             kwFinalShelf.reset();
             kwFinalHp.reset();
@@ -567,11 +563,11 @@ private:
 
     // Surround channels (used when numChannels > 2 in processMulti; allocated only if prepare(..., maxChannels > 2))
     std::vector<SurroundChannel> surround;
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> surroundLookDelay, surroundScLookDelay;
     std::vector<StereoOversampler> surOs, surScOs, surDryOs; // one stereo oversampler per channel pair
     double surLufsInPower = 1.0e-6, surLufsCompPower = 1.0e-6;
     bool surLufsSeeded = false;
     float surRecentCompPeak = 0.1f;
-    int surLookWritePos = 0;
     double surScRate = -1.0;
     double surOutLufsPower = 1.0e-10;
 };
