@@ -11,7 +11,7 @@ set(JUSTCOMP_LANGUAGES C CXX)
 if(APPLE)
     list(APPEND JUSTCOMP_LANGUAGES OBJC OBJCXX)
 endif()
-project(justComp VERSION 0.0.1 LANGUAGES ${JUSTCOMP_LANGUAGES})
+project(justComp VERSION 0.0.2 LANGUAGES ${JUSTCOMP_LANGUAGES})
 
 include(cmake/SuiteSetup.cmake)
 include(cmake/SuiteTargets.cmake)

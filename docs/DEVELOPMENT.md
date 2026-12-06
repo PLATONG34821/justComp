@@ -25,7 +25,7 @@ cmake --build build
 The linear-phase FIR uses JUCE SIMD where supported, with a scalar fallback. Configure with
 `-DJUSTCOMP_USE_SIMD_FIR=OFF` to select the scalar implementation explicitly.
 
-**Build outputs (`0.0.1`):**
+**Build outputs (`0.0.2`):**
 - **VST3 (all platforms):** `build/justComp_artefacts/Release/VST3/justComp.vst3`
 - **AU (macOS):** `build/justComp_artefacts/Release/AU/justComp.component`
 - **Developer tools:** `build/justcomp_selftest`, `build/justcomp_features`, `build/justcomp_uitest_artefacts/Release/justcomp_uitest`, `build/justcomp_host_test_artefacts/Release/justcomp_host_test`
