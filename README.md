@@ -30,7 +30,7 @@ justComp is part of the [justAudio](https://github.com/PLATONG34821/justAudio) *
 
 Download a release from [GitHub Releases](https://github.com/PLATONG34821/justComp/releases) (VST3 on all platforms, plus AU on macOS), then rescan plug-ins in your DAW. All Smart Learn weights are built in, so no separate model download is needed.
 
-- **macOS installer (recommended):** open `justComp-<version>-macOS.pkg` (for example `justComp-0.0.1-macOS.pkg`) to install VST3 and AU for all users or your user account. If macOS blocks an unnotarized build, open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **macOS installer (recommended):** open `justComp-<version>-macOS.pkg` (for example `justComp-0.0.2-macOS.pkg`) to install VST3 and AU for all users or your user account. If macOS blocks an unnotarized build, open **System Settings → Privacy & Security** and click **Open Anyway**.
 - **Manual install (zips):** extract the archive and copy the bundle into your system or user plug-in folder:
 
 | OS | Format / File | Install path |
@@ -80,7 +80,7 @@ Intel Macs are not supported. Report DAW or platform compatibility results in [I
 
 Bug reports, ideas, and pull requests are welcome:
 
-- **Bugs & feature requests:** open an [issue](https://github.com/PLATONG34821/justComp/issues) with your OS, DAW, justComp version (`0.0.1`), steps to reproduce, and what happened.
+- **Bugs & feature requests:** open an [issue](https://github.com/PLATONG34821/justComp/issues) with your OS, DAW, justComp version (`0.0.2`), steps to reproduce, and what happened.
 - **Development guide:** see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for build steps, tests, code layout, and training instructions.
 - **Suite guidelines:** see [justAudio CONTRIBUTING.md](https://github.com/PLATONG34821/justAudio/blob/main/CONTRIBUTING.md) and [SECURITY.md](https://github.com/PLATONG34821/justAudio/blob/main/SECURITY.md) for suite conventions, shared-file syncing, and private security reporting.
 

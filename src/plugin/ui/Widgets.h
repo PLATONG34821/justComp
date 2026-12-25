@@ -1,9 +1,7 @@
 #pragma once
 
-#include "ParameterText.h"
-#include "TabButton.h"
-
 #include "../PluginProcessor.h"
+#include "ParameterWidgets.h"
 #include "Theme.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -12,63 +10,10 @@
 
 #include <array>
 #include <functional>
-#include <memory>
+#include <vector>
 
 namespace justcomp::ui
 {
-class Gauge final : public juce::Component
-{
-public:
-    struct State
-    {
-        double fraction = 0.0;
-        double peakFraction = -1.0;
-        bool autoRideGlow = false;
-        bool warnTint = false;
-        juce::String caption = "GAIN REDUCTION";
-        juce::String value = "0.0";
-        juce::String unit = "dB";
-
-        bool operator== (const State& o) const
-        {
-            return std::abs (fraction - o.fraction) < 0.002 && std::abs (peakFraction - o.peakFraction) < 0.003 &&
-                   autoRideGlow == o.autoRideGlow && warnTint == o.warnTint && caption == o.caption &&
-                   value == o.value && unit == o.unit;
-        }
-    };
-
-    void set (State s)
-    {
-        if (s == state) return;
-        state = std::move (s);
-        setTitle ((state.caption + ": " + state.value + " " + state.unit).trim());
-        repaint();
-    }
-
-    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
-    {
-        return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::staticText);
-    }
-    void paint (juce::Graphics&) override;
-
-    struct Lines
-    {
-        float caption, value, unit;
-    };
-    Lines lines() const;
-
-private:
-    struct Layout
-    {
-        float size;
-        juce::Rectangle<float> outer, disc, caption, value, unit;
-    };
-    Layout layout() const;
-    State state;
-};
-
-
-
 class DynamicsVisualizer final : public juce::Component
 {
 public:
@@ -109,10 +54,13 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
+    ~DynamicsVisualizer() override { endDrag(); }
+
     void setMode (Mode m)
     {
         if (mode != m)
         {
+            endDrag();
             mode = m;
             repaint();
         }
@@ -173,7 +121,10 @@ private:
     };
     DragTarget dragTarget = DragTarget::None;
     DragTarget hoverTarget = DragTarget::None;
+    WheelStepper slopeWheel;
     float grScaleDb = 18.0f;
+
+    void endDrag();
 
     Mode mode = Mode::Scope;
     justCompProcessor::Telemetry tel{};
@@ -209,63 +160,4 @@ private:
     bool firstUpdate = true;
 };
 
-/** A continuous parameter as a small ring in the style of the gain-reduction gauge.
-    Drag up/down (Shift = fine), wheel to nudge, double-click the ring to reset,
-    double-click the value to type one. Bipolar values fill from 12 o'clock. */
-class Knob final : public juce::Component, public juce::SettableTooltipClient
-{
-public:
-    Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, juce::String labelText,
-          std::function<juce::String (float)> formatter, bool bipolarFromZero = false);
-
-    /** Blue dot on the ring where Auto-Ride / auto makeup has actually moved the value. */
-    void setEffectiveValue (float effectivePlain, bool show);
-    void setParseOptions (ParameterParseOptions opt) { parseOptions = opt; }
-
-    void paint (juce::Graphics&) override;
-    void resized() override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override;
-    void mouseDoubleClick (const juce::MouseEvent&) override;
-    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
-
-private:
-    juce::Rectangle<float> ringBounds() const;
-    void setNormalised (float norm, bool asGesture);
-    float parseText (const juce::String&) const;
-
-    juce::RangedAudioParameter& param;
-    juce::String label;
-    std::function<juce::String (float)> formatValue;
-    bool bipolar = false;
-    ParameterParseOptions parseOptions{ true };
-    juce::Label valueLabel;
-
-    float currentPlain = 0.0f, effectivePlain = 0.0f;
-    bool effectiveVisible = false, dragging = false;
-    float dragStartNorm = 0.0f, dragStartY = 0.0f;
-    juce::ParameterAttachment attachment;
-};
-
-/** A choice parameter as one button showing "CAPTION  Value" that opens a menu of the options. */
-class ChoiceMenu final : public juce::Component, public juce::SettableTooltipClient
-{
-public:
-    ChoiceMenu (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, juce::String captionText);
-
-    /** Selects option `index` as one undoable host gesture (what picking from the menu does). */
-    void select (int index);
-    int getSelectedIndex() const { return index; }
-    int idealWidth() const;
-
-    void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-
-private:
-    juce::AudioParameterChoice& param;
-    juce::String caption;
-    int index = 0;
-    juce::ParameterAttachment attachment;
-};
 } // namespace justcomp::ui

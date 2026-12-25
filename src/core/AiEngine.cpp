@@ -1,5 +1,10 @@
 #include "AiEngine.h"
+#include "AnalysisMath.h"
+#include "DenseLayer.h"
+#include "SmartLearnRegressor.h"
 #include "ModelWeights.h"
+
+#include <juce_audio_basics/juce_audio_basics.h>
 
 #include <algorithm>
 #include <cmath>
@@ -10,9 +15,7 @@ namespace justcomp
 {
 namespace
 {
-inline float silu (float x) { return x / (1.0f + std::exp (-x)); }
-inline float sigmoid (float x) { return 1.0f / (1.0f + std::exp (-x)); }
-inline float clampf (float v, float lo, float hi) { return std::max (lo, std::min (hi, v)); }
+using analysis::clampf;
 
 std::array<float, model::kFeatDim> normalizeFeatures (const SignalFeatures& f)
 {
@@ -40,11 +43,8 @@ float solveThresholdForTargetGr (float refDb, float desiredGrDb, float ratio, fl
     return clampf (refDb - 0.5f * (lo + hi), -58.0f, -1.0f);
 }
 
-CompStyle selectStyleForSource (SourceProfile profile, const SignalFeatures& f, float intensity)
+CompStyle selectStyleForSource (SourceProfile profile, const SignalFeatures& f)
 {
-    if (intensity >= 1.35f && (profile == SourceProfile::Vocal || profile == SourceProfile::Drums))
-        return CompStyle::Fet; // High-intensity smash -> 1176 FET grit & snap
-
     switch (profile)
     {
     case SourceProfile::Vocal:
@@ -87,29 +87,14 @@ std::array<float, kNumProfiles> AiEngine::classify (const SignalFeatures& featur
 {
     const auto z = normalizeFeatures (features);
 
-    std::array<float, model::kClsHidden> h{};
-    for (int o = 0; o < model::kClsHidden; ++o)
-    {
-        float acc = model::kClsB1[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kFeatDim;
-        for (int i = 0; i < model::kFeatDim; ++i)
-            acc += model::kClsW1[row + (std::size_t) i] * z[(std::size_t) i];
-        h[(std::size_t) o] = silu (acc);
-    }
-
-    std::array<float, model::kNumClasses> logits{};
-    float maxLogit = -1.0e9f;
-    for (int c = 0; c < model::kNumClasses; ++c)
-    {
-        float acc = model::kClsB2[(std::size_t) c];
-        const std::size_t row = (std::size_t) c * model::kClsHidden;
-        for (int i = 0; i < model::kClsHidden; ++i)
-            acc += model::kClsW2[row + (std::size_t) i] * h[(std::size_t) i];
-        logits[(std::size_t) c] = acc;
-        maxLogit = std::max (maxLogit, acc);
-    }
+    auto h = denseLayer (z, model::kClsW1, model::kClsB1);
+    for (auto& value : h)
+        value = silu (value);
+    const auto logits = denseLayer (h, model::kClsW2, model::kClsB2);
+    const float maxLogit = *std::max_element (logits.begin(), logits.end());
 
     static_assert (model::kNumClasses == kNumProfiles, "retrain: scripts/train_model.py must match SourceProfile");
+
     std::array<float, kNumProfiles> probs{};
     float sumExp = 0.0f;
     for (int c = 0; c < kNumProfiles; ++c)
@@ -208,35 +193,9 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, Source
     for (int c = 0; c < kNumProfiles; ++c)
         regIn[(std::size_t) ((int) SignalFeatures::kBaseDim + c)] = cond[(std::size_t) c];
 
-    std::array<float, model::kRegHidden1> h1{};
-    for (int o = 0; o < model::kRegHidden1; ++o)
-    {
-        float acc = model::kRegB1[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kRegIn;
-        for (int i = 0; i < model::kRegIn; ++i)
-            acc += model::kRegW1[row + (std::size_t) i] * regIn[(std::size_t) i];
-        h1[(std::size_t) o] = silu (acc);
-    }
-
-    std::array<float, model::kRegHidden2> h2{};
-    for (int o = 0; o < model::kRegHidden2; ++o)
-    {
-        float acc = model::kRegB2[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kRegHidden1;
-        for (int i = 0; i < model::kRegHidden1; ++i)
-            acc += model::kRegW2[row + (std::size_t) i] * h1[(std::size_t) i];
-        h2[(std::size_t) o] = silu (acc);
-    }
-
-    std::array<float, model::kRegOut> u{};
-    for (int o = 0; o < model::kRegOut; ++o)
-    {
-        float acc = model::kRegB3[(std::size_t) o];
-        const std::size_t row = (std::size_t) o * model::kRegHidden2;
-        for (int i = 0; i < model::kRegHidden2; ++i)
-            acc += model::kRegW3[row + (std::size_t) i] * h2[(std::size_t) i];
-        u[(std::size_t) o] = sigmoid (acc);
-    }
+    // RTNeural layers reuse their output buffers. Keep them local to each calling thread.
+    thread_local SmartLearnRegressor regressor;
+    const auto u = regressor.predict (regIn);
 
     // Denormalize 14 Regressor MLP outputs (matching scripts/train_model.py) into intensity-invariant baseParams:
     auto& bp = pred.baseParams;
@@ -260,7 +219,7 @@ AiPrediction AiEngine::predictSmartLearn (const SignalFeatures& features, Source
                         ? 1
                         : 0; // 24 dB/oct on Vocal/Bus/Horns/Woodwinds
     bp.mode = CompMode::Compress;
-    bp.style = selectStyleForSource (pred.detectedProfile, features, 1.0f);
+    bp.style = selectStyleForSource (pred.detectedProfile, features);
     bp.autoRelease = (pred.detectedProfile != SourceProfile::Drums); // Program-dependent release on Vocal/Bass/Bus
     bp.feedback = (bp.style == CompStyle::Opto || bp.style == CompStyle::Fet);
     bp.spectral = pred.detectedProfile == SourceProfile::Vocal ? 0.25f
@@ -327,6 +286,7 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
             p.attackMs = clampf (p.attackMs * 1.35f, 1.5f, 250.0f);
             p.lookaheadMs = 0.0f;
             p.rmsMix = 0.0f;
+            p.feedback = false;
             break;
 
         case AiGoal::Warm:
@@ -343,6 +303,7 @@ CompParams AiEngine::applyIntensity (const AiPrediction& base, float intensity, 
             p.kneeDb = clampf (p.kneeDb + 3.0f, 0.0f, 60.0f);
             p.autoRelease = true;
             p.rmsMix = std::max (p.rmsMix, 0.45f);
+            p.feedback = false;
             break;
         }
     }
@@ -449,7 +410,8 @@ AutoRideOffsets AiEngine::updateAutoRide (const SignalFeatures& shortTerm, const
 CompParams AiEngine::combineWithRide (const CompParams& base, const AutoRideOffsets& ride)
 {
     if (!ride.active && std::fabs (ride.thresholdDeltaDb) < 0.05f && std::fabs (ride.attackScale - 1.0f) < 0.02f &&
-        std::fabs (ride.releaseScale - 1.0f) < 0.02f && std::fabs (ride.ratioScale - 1.0f) < 0.01f)
+        std::fabs (ride.releaseScale - 1.0f) < 0.02f && std::fabs (ride.ratioScale - 1.0f) < 0.01f &&
+        std::fabs (ride.scHpfDeltaHz) < 0.1f && std::fabs (ride.makeupDeltaDb) < 0.02f)
     {
         return base;
     }
@@ -491,10 +453,11 @@ float solveTrim (AiPrediction& pred, float target, bool measureRises, const std:
                  Measure&& measure)
 {
     auto cancelled = [cancel] { return cancel != nullptr && cancel->load (std::memory_order_relaxed); };
+    const float sign = measureRises ? 1.0f : -1.0f;
     auto eval = [&] (float trim)
     {
         pred.thresholdTrimDb = trim;
-        return (measure() - target) * (measureRises ? 1.0f : -1.0f);
+        return (measure() - target) * sign;
     };
     float a = -12.0f, b = 12.0f;
     float fa = eval (a);
@@ -504,12 +467,12 @@ float solveTrim (AiPrediction& pred, float target, bool measureRises, const std:
     if (fa >= 0.0f)
     {
         pred.thresholdTrimDb = a;
-        return measure();
+        return fa * sign + target;
     }
     if (fb <= 0.0f)
     {
         pred.thresholdTrimDb = b;
-        return measure();
+        return fb * sign + target;
     }
     int side = 0;
     for (int i = 0; i < 10; ++i)
@@ -518,7 +481,7 @@ float solveTrim (AiPrediction& pred, float target, bool measureRises, const std:
         const float t = (a * fb - b * fa) / (fb - fa);
         const float ft = eval (t);
         if (cancelled()) return target;
-        if (std::fabs (ft) < 0.1f || b - a < 0.05f) return ft * (measureRises ? 1.0f : -1.0f) + target;
+        if (std::fabs (ft) < 0.1f || b - a < 0.05f) return ft * sign + target;
         if (ft < 0.0f)
         {
             a = t;
@@ -534,13 +497,16 @@ float solveTrim (AiPrediction& pred, float target, bool measureRises, const std:
             side = 1;
         }
     }
-    return eval (0.5f * (a + b)) * (measureRises ? 1.0f : -1.0f) + target;
+    return eval (0.5f * (a + b)) * sign + target;
 }
 } // namespace
 
 float AiEngine::measureGrDb (const CompParams& p, const float* left, const float* right, std::size_t numSamples,
                              double sampleRate, const std::atomic<bool>* cancel)
 {
+    if (left == nullptr || numSamples < kTestBlock) return 0.0f;
+    juce::ScopedNoDenormals noDenormals;
+    const float* srcR = right != nullptr ? right : left;
     Compressor comp;
     comp.prepare (sampleRate);
     comp.setParams (p, true);
@@ -551,7 +517,7 @@ float AiEngine::measureGrDb (const CompParams& p, const float* left, const float
     {
         if (cancel != nullptr && cancel->load (std::memory_order_relaxed)) return 0.0f;
         std::copy_n (left + pos, kTestBlock, l.data());
-        std::copy_n (right + pos, kTestBlock, r.data());
+        std::copy_n (srcR + pos, kTestBlock, r.data());
         double e = 0.0;
         for (std::size_t i = 0; i < kTestBlock; ++i)
             e += 0.5 * (l[i] * l[i] + r[i] * r[i]);
@@ -569,7 +535,7 @@ void AiEngine::refineOnAudio (AiPrediction& pred, float intensity, bool autoMake
                               const float* right, std::size_t numSamples, double sampleRate,
                               const std::atomic<bool>* cancel)
 {
-    if (pred.smartDucking || numSamples < (std::size_t) (2.0 * sampleRate)) return;
+    if (pred.smartDucking || left == nullptr || numSamples < (std::size_t) (2.0 * sampleRate)) return;
     if (cancel != nullptr && cancel->load (std::memory_order_relaxed)) return;
     const float target = clampf (pred.baseTargetGrDb * clampf (intensity, 0.5f, 1.5f), 0.8f, 16.0f);
     const float measured = solveTrim (
@@ -584,7 +550,9 @@ float AiEngine::matchReference (AiPrediction& pred, const SignalFeatures& refere
                                 const float* left, const float* right, std::size_t numSamples, double sampleRate,
                                 const std::atomic<bool>* cancel)
 {
-    if (!reference.valid || numSamples < (std::size_t) (2.0 * sampleRate)) return -1.0f;
+    if (!reference.valid || left == nullptr || numSamples < (std::size_t) (2.0 * sampleRate)) return -1.0f;
+    juce::ScopedNoDenormals noDenormals;
+    const float* srcR = right != nullptr ? right : left;
     auto cancelled = [cancel] { return cancel != nullptr && cancel->load (std::memory_order_relaxed); };
     if (cancelled()) return -1.0f;
     std::vector<float> l (numSamples), r (numSamples);
@@ -595,7 +563,7 @@ float AiEngine::matchReference (AiPrediction& pred, const SignalFeatures& refere
         comp.prepare (sampleRate);
         comp.setParams (p, true);
         std::copy_n (left, numSamples, l.data());
-        std::copy_n (right, numSamples, r.data());
+        std::copy_n (srcR, numSamples, r.data());
         FeatureAnalyzer fa;
         fa.prepare (sampleRate);
         for (std::size_t pos = 0; pos < numSamples; pos += kTestBlock)
@@ -619,7 +587,8 @@ float AiEngine::matchReference (AiPrediction& pred, const SignalFeatures& refere
     }
     if (cancelled()) return -1.0f;
     pred.params = applyIntensity (pred, intensity, autoMakeup, pred.goal);
-    pred.measuredGrDb = measureGrDb (testable (pred, intensity, autoMakeup), left, right, numSamples, sampleRate, cancel);
+    pred.measuredGrDb = measureGrDb (testable (pred, intensity, autoMakeup), left, srcR, numSamples, sampleRate, cancel);
+    if (cancelled()) return -1.0f;
     return reached;
 }
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_dsp/juce_dsp.h>
+
 #include "Oversampler.h"
 
 #include <array>
@@ -208,7 +210,7 @@ struct BlockMeters
 };
 
 /** Studio-grade stereo/multi-channel compressor supporting:
-    - 6 character topologies (Clean, VCA, Opto 3-stage LDR, FET, Mastering, Punch)
+    - 7 character topologies (Clean, VCA, Opto 3-stage LDR, FET, Mastering, Punch, Vari-Mu)
     - Compress / Expand / Upward / Inflate / Shape modes with Hold, Range and Floor
     - 64-bit SVF sidechain EQ (HPF/LPF/2xBell/Shelf), L/R or Mid/Side detection, Delta & Sidechain listen
     - True PDC lookahead (0..20 ms) and negative lookahead (-20..0 ms sidechain delay)
@@ -327,7 +329,7 @@ private:
     /** 4x ITU-R BS.1770-4 polyphase FIR true-peak detector (48 taps = 4 phases x 12 taps). */
     struct TruePeakChannel
     {
-        std::array<float, 12> hist{};
+        std::array<float, 24> hist{};
         int pos = 0;
         void reset()
         {
@@ -396,7 +398,7 @@ private:
     struct TruePeakLimiter
     {
         static constexpr int kTaps = 16, kSmooth = 8, kWindow = kSmooth + kTaps - 1, kRing = 32;
-        std::array<std::array<float, kTaps>, kMaxSurroundCh> hist{};
+        std::array<std::array<float, 2 * kTaps>, kMaxSurroundCh> hist{};
         int histPos = 0;
         std::array<std::array<float, kRing>, kMaxSurroundCh> delay{};
         std::array<float, kRing> req{};
@@ -412,9 +414,6 @@ private:
     {
         ChannelEnvelope env{};
         std::array<DoubleSvf, kMaxScSections> scSec{};
-        std::vector<float> lookDelay;
-        std::vector<float> scLookDelay;
-        std::vector<float> dryAlign;
         TruePeakChannel tp{};
         Biquad kwFinalShelf{}, kwFinalHp{};
         Biquad kwInShelf{}, kwInHp{}, kwOutShelf{}, kwOutHp{};
@@ -430,9 +429,6 @@ private:
                 s.reset();
             for (auto& s : scSec)
                 s.reset();
-            std::fill (lookDelay.begin(), lookDelay.end(), 0.0f);
-            std::fill (scLookDelay.begin(), scLookDelay.end(), 0.0f);
-            std::fill (dryAlign.begin(), dryAlign.end(), 0.0f);
             tp.reset();
             kwFinalShelf.reset();
             kwFinalHp.reset();
@@ -444,6 +440,9 @@ private:
     };
 
     void updateBallistics (double rate, CompStyle style);
+    void smoothSampleParams (float c, float oneMinusC, float targetActive) noexcept;
+    void stepLufsServo (double pIn, double pCp, float compPeak, bool useExt, double lufsAlpha, float peakDecay,
+                        float trimSmooth, double& inPow, double& compPow, bool& seeded, float& recentPeak) noexcept;
     void updateSidechainFilters (double effectiveSr);
     static int designSidechain (const CompParams& p, double rate, std::array<SvfCoeffs, kMaxScSections>& out);
     void setupLufsFilters (double baseSr);
@@ -499,7 +498,7 @@ private:
     float mastFastRelCoeff = 0.995f, mastSlowRelCoeff = 0.9998f;
     float autoFastRelCoeff = 0.995f, autoSlowRelCoeff = 0.9998f;
     float detReleaseAlpha = 0.99f, rmsAlpha = 0.99f, longRmsAlpha = 0.999f;
-    float specEnvAlpha = 0.99f;
+    float specEnvAlpha = 0.99f, specAttC4 = 0.95f, specRelC4 = 0.995f;
     float dcBlockAlpha = 0.9993f, optoChargeUp = 0.0004f, optoChargeDown = -0.00015f;
     float optoDetAlpha = 0.85f, punchOnsetInc = 0.015f, punchOnsetDecay = 0.999f;
     float mastSideHpAlpha = 0.985f, mastSideHpState = 0.0f;
@@ -545,13 +544,15 @@ private:
 
     // 1x..16x oversampler (main audio path + dry phase/delay alignment); scOversampler upsamples external sidechain
     StereoOversampler oversampler, scOversampler, dryAlignOs;
-    std::vector<float> dryAlignL, dryAlignR;
-    int dryAlignMask = 0;
-    int dryAlignWrite = 0;
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryAlign, surroundDryAlign;
     int lastOsOrder = 0;
     bool lastMinPhaseOs = false;
+    Character lastCharacter = Character::Tube;
+    CompStyle lastStyle = CompStyle::Vca;
     bool prevLookActive = false, prevScLookActive = false, prevDryDelayActive = false;
     bool prevTpActive = false, prevExtScOsActive = false, prevDryOsActive = false;
+    bool prevSpectralActive = false, prevSurSpectralActive = false;
+    StereoMode prevSpecStereoMode = StereoMode::LR;
     bool prevSurLookActive = false, prevSurScLookActive = false, prevSurDryDelayActive = false;
     bool prevSurExtScOsActive = false, prevSurDryOsActive = false;
     bool lastUsedSurround = false;
@@ -569,12 +570,11 @@ private:
 
     // Surround channels (used when numChannels > 2 in processMulti; allocated only if prepare(..., maxChannels > 2))
     std::vector<SurroundChannel> surround;
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> surroundLookDelay, surroundScLookDelay;
     std::vector<StereoOversampler> surOs, surScOs, surDryOs; // one stereo oversampler per channel pair
     double surLufsInPower = 1.0e-6, surLufsCompPower = 1.0e-6;
     bool surLufsSeeded = false;
     float surRecentCompPeak = 0.1f;
-    int surLookWritePos = 0;
-    int surDryAlignWrite = 0;
     double surScRate = -1.0;
     double surOutLufsPower = 1.0e-10;
 };

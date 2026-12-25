@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 using namespace justcomp;
 using namespace justcomp::ui;
@@ -11,20 +10,6 @@ using namespace justcomp::ui;
 namespace
 {
 constexpr int windowW = 900, windowH = 566, margin = 28, heroH = 220, rowH = 38;
-
-juce::Font wordmarkLight() { return font (Weight::Light, 23.0f, 0.01f); }
-juce::Font wordmarkBold() { return font (Weight::SemiBold, 23.0f, 0.01f); }
-int wordmarkWidth()
-{
-    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just") +
-                            juce::GlyphArrangement::getStringWidth (wordmarkBold(), "Comp"));
-}
-
-const juce::String& dot()
-{
-    static const auto s = juce::String::fromUTF8 ("  \xc2\xb7  ");
-    return s;
-}
 
 juce::String ms (float v) { return juce::String (v, v < 1.0f ? 2 : v < 10.0f ? 1 : 0) + " ms"; }
 juce::String db1 (float v) { return juce::String (v, 1) + " dB"; }
@@ -123,6 +108,8 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
         proc.applyWarningFix (warning);
         warning = {};
         warningButton.setVisible (false);
+        resized();
+        repaint (readoutArea);
     };
 
     setupPill (updateButton, "Update", "A newer justComp is out: opens the download page", {});
@@ -131,6 +118,8 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
     {
         const auto v = proc.newerVersion();
         justcomp::UpdateCheck::dismiss (v);
+        lastCheckedUpdateVersion = v;
+        cachedUpdateDismissed = true;
         justcomp::UpdateCheck::releasePage().launchInDefaultBrowser();
         updateButton.setVisible (false);
         resized();
@@ -147,7 +136,7 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
         if (param == nullptr) return;
         if (phase == 0)
         {
-            proc.getUndoManager().beginNewTransaction ("Visual Edit");
+            if (visualDragDepth++ == 0) proc.getUndoManager().beginNewTransaction ("Visual Edit");
             param->beginChangeGesture();
         }
         else if (phase == 1)
@@ -158,6 +147,7 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
         else if (phase == 2)
         {
             param->endChangeGesture();
+            visualDragDepth = std::max (0, visualDragDepth - 1);
         }
     };
     visualizer.onClick = [this]
@@ -255,12 +245,11 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
         "spectral", "Spectral", [] (float v) { return v < 0.5f ? juce::String ("Off") : pct (v); }, false,
         Page::Spectral);
     addKnob (
-        "spec_low", "Low", [] (float v) { return v <= 20.5f ? juce::String ("Full") : hz (v); }, false, Page::Spectral)
-        .setParseOptions ({ true, std::numeric_limits<float>::quiet_NaN(), 20.0f });
+        "spec_low", "Low", [] (float v) { return v <= 20.5f ? juce::String ("Full") : hz (v); }, false,
+        Page::Spectral);
     addKnob (
         "spec_high", "High", [] (float v) { return v >= 19500.0f ? juce::String ("Full") : hz (v); }, false,
-        Page::Spectral)
-        .setParseOptions ({ true, std::numeric_limits<float>::quiet_NaN(), 20000.0f });
+        Page::Spectral);
     addKnob (
         "spec_tilt", "Tilt", [] (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB/oct"; }, true,
         Page::Spectral)
@@ -271,12 +260,10 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
     // ---- SIDECHAIN
     addKnob ("sc_gain", "SC Gain", signedDb, true, Page::Sidechain);
     addKnob (
-        "sc_hpf", "HPF", [] (float v) { return v <= 20.5f ? juce::String ("Off") : hz (v); }, false, Page::Sidechain)
-        .setParseOptions ({ true, 20.0f, std::numeric_limits<float>::quiet_NaN() });
+        "sc_hpf", "HPF", [] (float v) { return v <= 20.5f ? juce::String ("Off") : hz (v); }, false, Page::Sidechain);
     addKnob (
         "sc_lpf", "LPF", [] (float v) { return v >= 19500.0f ? juce::String ("Off") : hz (v); }, false,
-        Page::Sidechain)
-        .setParseOptions ({ true, 20000.0f, std::numeric_limits<float>::quiet_NaN() });
+        Page::Sidechain);
     addKnob ("sc_bell_freq", "Bell", hz, false, Page::Sidechain);
     addKnob (
         "sc_bell_gain", "Bell Gain",
@@ -448,6 +435,8 @@ void justCompEditor::toggleListenMode (ListenMode targetMode)
 
 void justCompEditor::setVisualizerMode (DynamicsVisualizer::Mode m)
 {
+    if (m == DynamicsVisualizer::Mode::Scope || m == DynamicsVisualizer::Mode::Curve)
+        showCurveOnMain = (m == DynamicsVisualizer::Mode::Curve);
     visualizer.setMode (m);
     for (int i = 0; i < 3; ++i)
         viewTabs[(size_t) i]->setToggleState ((int) m == i, juce::dontSendNotification);
@@ -511,11 +500,6 @@ void justCompEditor::showPresetMenu()
     }
     menu.addSubMenu ("Factory Presets", factorySub);
 
-    menu.addSeparator();
-    menu.addSectionHeader ("Quick Load");
-    for (int i = 0; i < proc.getNumPrograms(); ++i)
-        menu.addItem (1 + i, proc.getProgramName (i), true, proc.getProgramName (i) == proc.presetName());
-
     justcomp::ui::showPresetMenu (std::move (menu), *this, presetButton, proc, presetChooser,
         "jcpreset", "My Preset.jcpreset", [this] { refreshControls(); });
 }
@@ -527,9 +511,7 @@ void justCompEditor::resized()
 
     // Top bar: < [Presets] > Undo Redo A/B A>B  |  wordmark (centre)  |  Learn, Auto-Ride, Delta, Bypass
     auto top = r.removeFromTop (40);
-    topRow = top;
-    wordmarkArea =
-        juce::Rectangle<int> (wordmarkWidth() + 4, top.getHeight()).withCentre ({ getWidth() / 2, top.getCentreY() });
+    wordmarkArea = wordmarkBounds ("Comp", top, getWidth() / 2);
     bypassButton.setBounds (top.removeFromRight (40).withSizeKeepingCentre (40, 40));
     top.removeFromRight (6);
     deltaButton.setBounds (top.removeFromRight (34).withSizeKeepingCentre (34, 34));
@@ -745,10 +727,10 @@ void justCompEditor::timerCallback()
                      : eff.mode == CompMode::Compress
                          ? juce::String ("GAIN REDUCTION")
                          : juce::String (modeName (eff.mode)).toUpperCase() + (boost ? " LIFT" : " CUT");
-        gs.fraction = juce::jlimit (0.0, 1.0, (double) lastTel.gainReductionDb / (double) grMax);
-        gs.peakFraction = peakHoldGrDb > 0.25f ? juce::jlimit (0.0, 1.0, (double) peakHoldGrDb / (double) grMax) : -1.0;
-        gs.autoRideGlow = rideOn && lastTel.ride.active;
-        gs.warnTint = lastTel.gainReductionDb > grMax * 0.65f;
+        gs.fraction = lastTel.gainReductionDb / grMax;
+        gs.peakFraction = peakHoldGrDb > 0.25f ? peakHoldGrDb / grMax : 0.0;
+        gs.glow = rideOn && lastTel.ride.active;
+        gs.warn = lastTel.gainReductionDb > grMax * 0.65f;
         gs.value =
             lastTel.gainReductionDb > 0.05f ? (boost ? "+" : "-") + juce::String (lastTel.gainReductionDb, 1) : "0.0";
         const juce::String ratioTxt =
@@ -785,8 +767,12 @@ void justCompEditor::timerCallback()
     }
 
     const auto newer = proc.newerVersion();
-    const bool showUpdate =
-        warning.text.isEmpty() && newer.isNotEmpty() && !justcomp::UpdateCheck::wasDismissed (newer);
+    if (newer != lastCheckedUpdateVersion)
+    {
+        lastCheckedUpdateVersion = newer;
+        cachedUpdateDismissed = newer.isNotEmpty() && justcomp::UpdateCheck::wasDismissed (newer);
+    }
+    const bool showUpdate = warning.text.isEmpty() && newer.isNotEmpty() && !cachedUpdateDismissed;
     if (showUpdate != updateButton.isVisible())
     {
         updateButton.setButtonText ("justComp " + newer + " is out");
@@ -814,6 +800,16 @@ void justCompEditor::timerCallback()
         lastReadoutKey = rKey;
         repaint (readoutArea);
     }
+    if (page == Page::Spectral)
+    {
+        const bool spectralDuck = lastTel.effectiveParams.extSidechain && lastTel.sidechainBusConnected &&
+                                  !lastTel.effectiveParams.midiSidechain && lastTel.effectiveParams.spectral > 0.01f;
+        if (spectralDuck != lastSpectralDuck)
+        {
+            lastSpectralDuck = spectralDuck;
+            repaint (cardArea.withHeight (44));
+        }
+    }
     if (page == Page::Ai)
     {
         const juce::String aKey = proc.statusLine() + "|" + proc.explanation() + "|" +
@@ -832,38 +828,14 @@ void justCompEditor::paint (juce::Graphics& g)
 {
     paintBackground (g, getLocalBounds());
 
-    // Wordmark
-    const int baseline = baselineFor (wordmarkBold(), topRow);
-    const int x = wordmarkArea.getX() + 2;
-    g.setColour (Palette::text.withAlpha (0.88f));
-    g.setFont (wordmarkLight());
-    g.drawSingleLineText ("just", x, baseline);
-    g.setFont (wordmarkBold());
-    g.drawSingleLineText (
-        "Comp", x + juce::roundToInt (juce::GlyphArrangement::getStringWidth (wordmarkLight(), "just")), baseline);
+    paintWordmark (g, "Comp", wordmarkArea);
+    paintTabsBox (g, tabsBox);
+    paintTabsBox (g, viewTabsBox);
 
-    // Pill outlines behind segmented controls that are showing
-    auto pillBox = [&g] (juce::Rectangle<int> box)
-    {
-        const auto pill = box.toFloat().reduced (0.5f);
-        g.setColour (juce::Colours::black.withAlpha (0.24f));
-        g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
-        g.setColour (Palette::panelBorder.withMultipliedAlpha (1.6f));
-        g.drawRoundedRectangle (pill, pill.getHeight() * 0.5f, 1.0f);
-    };
-    pillBox (tabsBox);
-    pillBox (viewTabsBox);
-
-    // The page card (same translucent card + hairline as the display)
-    {
-        const auto card = cardArea.toFloat();
-        g.setColour (Palette::panelFill);
-        g.fillRoundedRectangle (card, 12.0f);
-        g.setColour (Palette::panelBorder);
-        g.drawRoundedRectangle (card.reduced (0.5f), 12.0f, 1.0f);
-        g.setColour (Palette::hairline);
-        g.drawHorizontalLine (cardDividerY, card.getX() + 1.0f, card.getRight() - 1.0f);
-    }
+    // The page's card, with a hairline under its header.
+    paintPanel (g, cardArea);
+    g.setColour (Palette::hairline);
+    g.drawHorizontalLine (cardDividerY, (float) cardArea.getX() + 1.0f, (float) cardArea.getRight() - 1.0f);
 
     // Readout strip: INPUT / OUTPUT LUFS, True Peak, latency
     {

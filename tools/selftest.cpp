@@ -178,6 +178,44 @@ int main()
                                    " dB");
         }
 
+#if defined(JUSTCOMP_SIMD_FIR_AVAILABLE)
+        // Verify SIMD halfband FIR stays within floating-point tolerance of scalar reference across 2x..16x.
+        {
+            ScalarStereoOversampler scalar;
+            SimdStereoOversampler simd;
+            float maxDiff = 0.0f;
+            bool ok = true;
+            std::uint32_t seed = 42u;
+            for (int order : { 1, 2, 3, 4 })
+            {
+                scalar.reset();
+                simd.reset();
+                for (int frame = 0; frame < 1024; ++frame)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        seed = seed * 1664525u + 1013904223u;
+                        const float x = (float) ((double) (seed >> 8) / (double) (1u << 23) - 1.0);
+                        float a[StereoOversampler::kMaxFactor], b[StereoOversampler::kMaxFactor];
+                        scalar.upsample (ch, order, x, a);
+                        simd.upsample (ch, order, x, b);
+                        for (int k = 0; k < (1 << order); ++k)
+                        {
+                            a[k] -= 0.25f * a[k] * a[k] * a[k];
+                            b[k] -= 0.25f * b[k] * b[k] * b[k];
+                        }
+                        const float ya = scalar.downsample (ch, order, a);
+                        const float yb = simd.downsample (ch, order, b);
+                        ok = ok && std::isfinite (ya) && std::isfinite (yb);
+                        maxDiff = std::max (maxDiff, std::abs (ya - yb));
+                    }
+                }
+            }
+            check (ok && maxDiff < 2.0e-6f,
+                   "SIMD linear-phase 2x..16x FIR matches scalar (max diff " + std::to_string (maxDiff) + ")");
+        }
+#endif
+
         // True Lookahead test: 3.0 ms lookahead catches sudden step transient ahead of time!
         auto peakOnStepBurst = [&] (float lookMs)
         {
@@ -279,7 +317,7 @@ int main()
 
         // Oversampled External Sidechain is upsampled like the main path: feeding the input itself
         // as the ext key must match internal-sidechain output (same band-limited, time-aligned detector).
-        for (const bool minPh : { false, true })
+        for (const auto& [order, minPh] : { std::pair{ 1, false }, { 2, false }, { 3, false }, { 4, false }, { 2, true } })
         {
             const int n = sr / 2;
             std::vector<float> src ((std::size_t) n);
@@ -301,7 +339,8 @@ int main()
                 cp.releaseMs = 60.0f;
                 cp.style = CompStyle::Vca;
                 cp.autoLufsMatch = false;
-                cp.oversamplingOrder = 2;
+                cp.oversamplingOrder = order;
+                cp.mix = minPh ? 1.0f : 0.5f;
                 cp.minPhaseOs = minPh;
                 cp.extSidechain = ext;
                 c.setParams (cp, true);
@@ -313,8 +352,9 @@ int main()
             float maxDiff = 0.0f;
             for (int i = 0; i < n; ++i)
                 maxDiff = std::max (maxDiff, std::fabs (internal[(std::size_t) i] - external[(std::size_t) i]));
-            check (maxDiff < 1.0e-5f, std::string ("4x ") + (minPh ? "Minimum-Phase" : "Linear-Phase") +
-                                          " Ext Sidechain keyed by the input matches internal sidechain (max diff " +
+            check (maxDiff < 1.0e-5f, std::to_string (1 << order) +
+                                          (minPh ? "x Minimum-Phase" : "x Linear-Phase Mix 50%") +
+                                          " Ext Sidechain matches internal sidechain (max diff " +
                                           std::to_string (maxDiff) + ")");
         }
     }
@@ -1340,19 +1380,23 @@ int main()
                                                               std::to_string (cWith) + " dB vs " +
                                                               std::to_string (cNo) + " dB when linked)");
 
-            // 2x linear-phase oversampling in 5.1: reported latency matches where an impulse really comes out.
-            CompParams os = plain;
-            os.thresholdDb = 0.0f;
-            os.oversamplingOrder = 1;
-            std::vector<std::vector<float>> imp (6, std::vector<float> ((std::size_t) n, 0.0f));
-            imp[0][1000] = 0.5f;
-            const auto [lat, bmOs] = run51 (os, 3, imp);
-            int peakAt = 0;
-            for (int i = 0; i < n; ++i)
-                if (std::fabs (imp[0][(std::size_t) i]) > std::fabs (imp[0][(std::size_t) peakAt])) peakAt = i;
-            check (lat == StereoOversampler::latencySamples (1) && peakAt == 1000 + lat,
-                   "5.1 2x oversampling: impulse arrives exactly at the reported " + std::to_string (lat) +
-                       "-sample latency");
+            // Check both dry/wet alignment and reported latency on the 5.1 path at every FIR rate.
+            for (int order : { 1, 2, 3, 4 })
+            {
+                CompParams os = plain;
+                os.thresholdDb = 0.0f;
+                os.oversamplingOrder = order;
+                os.mix = 0.5f;
+                std::vector<std::vector<float>> imp (6, std::vector<float> ((std::size_t) n, 0.0f));
+                imp[0][1000] = 0.5f;
+                const auto lat = run51 (os, 3, imp).first;
+                int peakAt = 0;
+                for (int i = 0; i < n; ++i)
+                    if (std::fabs (imp[0][(std::size_t) i]) > std::fabs (imp[0][(std::size_t) peakAt])) peakAt = i;
+                check (lat == StereoOversampler::latencySamples (order) && peakAt == 1000 + lat,
+                       "5.1 " + std::to_string (1 << order) + "x Mix 50%: impulse arrives at the reported " +
+                           std::to_string (lat) + "-sample latency");
+            }
 
             // Auto-LUFS keeps 5.1 loudness matched while compressing; spectral tames a poking band.
             CompParams lu = plain;
@@ -1809,6 +1853,18 @@ int main()
 
     std::printf ("7. Audit Regression Checks\n");
     {
+        {
+            Compressor c;
+            c.prepare (sr);
+            CompParams p;
+            p.attackMs = p.mix = p.ratio = p.lookaheadMs = std::numeric_limits<float>::quiet_NaN();
+            c.setParams (p, true);
+            const auto& target = c.targetParams();
+            check (target.attackMs == 250.0f && target.mix == 1.0f && target.ratio == 100.0f
+                       && target.lookaheadMs == 20.0f,
+                   "NaN compressor parameters retain the finite upper-bound fallback");
+        }
+
         // 7a. Expand + FET + silence (zero NaN poison and full gate attenuation + clean recovery)
         {
             Compressor c;
@@ -2071,6 +2127,133 @@ int main()
                        std::isfinite (maxSpecAfter) && maxSpecAfter < 0.1f,
                    "Huge 1e20f finite spike does not latch detector/spectral envelopes at +inf (GR recovered to " +
                        std::to_string (meters.gainReductionDb) + " dB, spec " + std::to_string (maxSpecAfter) + " dB)");
+        }
+
+        // 13d. Spectral telemetry clears when disabled or in MidOnly on pure Side, lookahead+OS order switch stays clean,
+        // hot +24 dB FET converges, and Quad / 5.0 / 7.1.2 surround LUFS weights follow BS.1770-4 / BS.2051.
+        {
+            // Spectral telemetry clear + MidOnly Side isolation
+            Compressor c;
+            c.prepare (sr);
+            CompParams sp;
+            sp.spectral = 1.0f;
+            sp.thresholdDb = -24.0f;
+            sp.ratio = 6.0f;
+            sp.autoLufsMatch = false;
+            c.setParams (sp, true);
+            std::vector<float> l (4096), r (4096);
+            for (std::size_t i = 0; i < l.size(); ++i)
+                l[i] = r[i] = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+            c.process (l.data(), r.data(), l.size());
+            const auto cutsOn = c.spectralCutsDb();
+            const float maxOn = *std::max_element (cutsOn.begin(), cutsOn.end());
+
+            sp.spectral = 0.0f;
+            c.setParams (sp, true);
+            c.process (l.data(), r.data(), 512);
+            const auto cutsOff = c.spectralCutsDb();
+            const float maxOff = *std::max_element (cutsOff.begin(), cutsOff.end());
+
+            sp.spectral = 1.0f;
+            sp.stereoMode = StereoMode::MidOnly;
+            c.setParams (sp, true);
+            for (std::size_t i = 0; i < l.size(); ++i)
+            {
+                const float s = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+                l[i] = s;
+                r[i] = -s; // pure Side
+            }
+            c.process (l.data(), r.data(), l.size());
+            const auto cutsMidOnly = c.spectralCutsDb();
+            const float maxMidOnlySide = *std::max_element (cutsMidOnly.begin(), cutsMidOnly.end());
+            check (maxOn > 0.1f && maxOff < 1.0e-5f && maxMidOnlySide < 1.0e-5f,
+                   "spectralCutsDb resets when Spectral=0 (" + std::to_string (maxOff) +
+                       " dB) and ignores Side in MidOnly (" + std::to_string (maxMidOnlySide) + " dB)");
+
+            // Lookahead + oversampling order switch stays clean without leaking stale delay audio
+            Compressor cOs;
+            cOs.prepare (sr);
+            CompParams osP;
+            osP.lookaheadMs = 10.0f;
+            osP.oversamplingOrder = 1; // 2x
+            osP.autoLufsMatch = false;
+            cOs.setParams (osP, true);
+            for (std::size_t i = 0; i < l.size(); ++i)
+                l[i] = r[i] = 0.6f * (float) std::sin (2.0 * std::numbers::pi * 600.0 * (double) i / sr);
+            cOs.process (l.data(), r.data(), l.size());
+            osP.oversamplingOrder = 2; // 4x
+            cOs.setParams (osP, false);
+            std::fill (l.begin(), l.end(), 0.0f);
+            std::fill (r.begin(), r.end(), 0.0f);
+            cOs.process (l.data(), r.data(), l.size());
+            float leak = 0.0f;
+            bool osFin = true;
+            for (std::size_t i = 0; i < l.size(); ++i)
+            {
+                osFin = osFin && std::isfinite (l[i]) && std::isfinite (r[i]);
+                leak = std::max (leak, std::max (std::fabs (l[i]), std::fabs (r[i])));
+            }
+            check (osFin && leak < 1.0e-3f,
+                   "Lookahead + OS order change clears lookahead delay cleanly (leak " + std::to_string (leak) + ")");
+
+            // Hot +24 dB FET Newton solver convergence
+            Compressor cFet;
+            cFet.prepare (sr);
+            CompParams fetP;
+            fetP.style = CompStyle::Fet;
+            fetP.thresholdDb = -24.0f;
+            fetP.ratio = 20.0f;
+            fetP.attackMs = 0.2f;
+            fetP.releaseMs = 50.0f;
+            fetP.autoLufsMatch = false;
+            cFet.setParams (fetP, true);
+            for (std::size_t i = 0; i < l.size(); ++i)
+                l[i] = r[i] = 16.0f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+            const auto fm = cFet.process (l.data(), r.data(), l.size());
+            bool fetOk = std::isfinite (fm.gainReductionDb);
+            float fetMax = 0.0f;
+            for (std::size_t i = 0; i < l.size(); ++i)
+            {
+                fetOk = fetOk && std::isfinite (l[i]) && std::isfinite (r[i]);
+                fetMax = std::max (fetMax, std::fabs (l[i]));
+            }
+            check (fetOk && fetMax < 20.0f && fm.gainReductionDb > 10.0f,
+                   "Hot +24 dBFS FET stays finite and controlled (peak " + std::to_string (fetMax) + ", GR " +
+                       std::to_string (fm.gainReductionDb) + " dB)");
+
+            // Quad (4 ch), 5.0 (5 ch), and 7.1.2 (10 ch) BS.1770-4 / BS.2051 surround LUFS weights
+            auto measureSingleChLufs = [&] (int nCh, int activeCh, int lfeCh = -1)
+            {
+                Compressor cs;
+                cs.prepare (sr, nCh);
+                CompParams cp;
+                cp.bypass = true;
+                cp.autoLufsMatch = false;
+                cp.softClip = false;
+                cs.setParams (cp, true);
+                const std::size_t len = (std::size_t) sr * 2;
+                std::vector<std::vector<float>> bufs ((std::size_t) nCh, std::vector<float> (len, 0.0f));
+                const float amp = std::pow (10.0f, -18.0f / 20.0f);
+                for (std::size_t i = 0; i < len; ++i)
+                    bufs[(std::size_t) activeCh][i] =
+                        amp * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+                std::vector<float*> ptrs ((std::size_t) nCh);
+                for (int ch = 0; ch < nCh; ++ch)
+                    ptrs[(std::size_t) ch] = bufs[(std::size_t) ch].data();
+                return cs.processMulti (ptrs.data(), nCh, len, nullptr, 0, lfeCh).outputLufs;
+            };
+            const float quadFront = measureSingleChLufs (4, 0), quadSur = measureSingleChLufs (4, 2);
+            const float five0Front = measureSingleChLufs (5, 0), five0Sur = measureSingleChLufs (5, 3);
+            const float atmosFront = measureSingleChLufs (10, 0, 3), atmosLfe = measureSingleChLufs (10, 3, 3),
+                        atmosSur = measureSingleChLufs (10, 4, 3), atmosTop = measureSingleChLufs (10, 8, 3);
+            check (std::fabs ((quadSur - quadFront) - 1.5f) < 0.25f &&
+                       std::fabs ((five0Sur - five0Front) - 1.5f) < 0.25f &&
+                       std::fabs ((atmosSur - atmosFront) - 1.5f) < 0.25f &&
+                       std::fabs (atmosTop - atmosFront) < 0.25f && atmosLfe <= -69.0f,
+                   "Surround LUFS weights (Quad +" + std::to_string (quadSur - quadFront) + " dB, 5.0 +" +
+                       std::to_string (five0Sur - five0Front) + " dB, 7.1.2 sur +" +
+                       std::to_string (atmosSur - atmosFront) + " dB / top " +
+                       std::to_string (atmosTop - atmosFront) + " dB / LFE " + std::to_string (atmosLfe) + " LUFS)");
         }
     }
 

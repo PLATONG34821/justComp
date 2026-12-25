@@ -27,13 +27,18 @@
 #include "../src/core/AiEngine.h"
 #include "../src/core/Analyzer.h"
 
+#include "WavReader.h"
+
+#include <CLI/CLI.hpp>
+#include <csv.hpp>
+#include <yaml-cpp/yaml.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -43,14 +48,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#if defined(__APPLE__)
-    #include <fcntl.h>
-    #include <spawn.h>
-    #include <sys/wait.h>
-    #include <unistd.h>
-extern char** environ;
-#endif
 
 namespace fs = std::filesystem;
 using namespace justcomp;
@@ -66,86 +63,39 @@ struct Stereo
 // Minimal RIFF/WAVE reader: PCM 16/24/32-bit or IEEE float 32-bit, mono or stereo.
 bool readWav (const fs::path& path, Stereo& out)
 {
-    std::ifstream in (path, std::ios::binary);
-    if (!in) return false;
-    char riff[12];
-    if (!in.read (riff, 12) || std::memcmp (riff, "RIFF", 4) != 0 || std::memcmp (riff + 8, "WAVE", 4) != 0)
+    return tools::readWavFile (path, out.sampleRate, out.left, out.right,
+                               { .maxChannels = 2, .minSampleRate = 1.0, .maxSampleRate = 4294967295.0 });
+}
+
+bool readFlac (const fs::path& path, Stereo& out)
+{
+    const auto utf8 = path.u8string();
+    const juce::File file (juce::String::fromUTF8 (reinterpret_cast<const char*> (utf8.c_str())));
+    auto stream = file.createInputStream();
+    if (stream == nullptr) return false;
+    juce::FlacAudioFormat format;
+    const std::unique_ptr<juce::AudioFormatReader> reader (format.createReaderFor (stream.release(), true));
+    if (reader == nullptr || reader->numChannels == 0 || reader->numChannels > 2 ||
+        reader->sampleRate <= 0 || reader->lengthInSamples <= 0 ||
+        reader->lengthInSamples > (512LL << 20) / (2LL * reader->numChannels))
         return false;
 
-    std::uint16_t format = 0, channels = 0, bits = 0;
-    std::uint32_t rate = 0;
-    while (in)
-    {
-        char id[4];
-        std::uint32_t size = 0;
-        if (!in.read (id, 4) || !in.read (reinterpret_cast<char*> (&size), 4)) return false;
-        if (std::memcmp (id, "fmt ", 4) == 0)
-        {
-            if (size < 16 || size > (1u << 20)) return false;
-            std::vector<char> fmt (size);
-            if (!in.read (fmt.data(), (std::streamsize) size)) return false;
-            if ((size & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-            std::memcpy (&format, fmt.data(), 2);
-            std::memcpy (&channels, fmt.data() + 2, 2);
-            std::memcpy (&rate, fmt.data() + 4, 4);
-            std::memcpy (&bits, fmt.data() + 14, 2);
-            if (format == 0xFFFE && size >= 26) // WAVE_FORMAT_EXTENSIBLE: real format is the sub-format's first 2 bytes
-                std::memcpy (&format, fmt.data() + 24, 2);
-        }
-        else if (std::memcmp (id, "data", 4) == 0)
-        {
-            const int bytesPer = bits / 8;
-            if (channels < 1 || channels > 2 || rate == 0 || bytesPer <= 0 || !(format == 1 || format == 3) ||
-                size > (512u << 20))
-                return false;
-            const std::size_t frames = size / (std::size_t) (bytesPer * channels);
-            std::vector<unsigned char> raw (size);
-            if (!in.read (reinterpret_cast<char*> (raw.data()), (std::streamsize) size)) return false;
-            if ((size & 1u) != 0 && !in.seekg (1, std::ios::cur)) return false;
-            out.sampleRate = rate;
-            out.left.resize (frames);
-            out.right.resize (frames);
-            auto sample = [&] (std::size_t idx) -> float
-            {
-                const unsigned char* p = raw.data() + idx * (std::size_t) bytesPer;
-                if (format == 3 && bits == 32)
-                {
-                    float f;
-                    std::memcpy (&f, p, 4);
-                    return f;
-                }
-                if (bits == 16)
-                {
-                    std::int16_t v;
-                    std::memcpy (&v, p, 2);
-                    return (float) v / 32768.0f;
-                }
-                if (bits == 24)
-                {
-                    std::int32_t v = (p[0] << 8) | (p[1] << 16) | (p[2] << 24);
-                    return (float) (v >> 8) / 8388608.0f;
-                }
-                if (bits == 32)
-                {
-                    std::int32_t v;
-                    std::memcpy (&v, p, 4);
-                    return (float) ((double) v / 2147483648.0);
-                }
-                return 0.0f;
-            };
-            for (std::size_t f = 0; f < frames; ++f)
-            {
-                out.left[f] = sample (f * channels);
-                out.right[f] = sample (f * channels + (channels - 1));
-            }
-            return true;
-        }
-        else
-        {
-            if (!in.seekg ((std::streamoff) ((std::uint64_t) size + (size & 1u)), std::ios::cur)) return false;
-        }
-    }
-    return false;
+    out.left.resize (static_cast<std::size_t> (reader->lengthInSamples));
+    out.right.resize (out.left.size());
+    float* channels[]{ out.left.data(), out.right.data() };
+    if (! reader->read (channels, 2, 0, static_cast<int> (out.left.size()))) return false;
+    if (reader->numChannels == 1) std::copy (out.left.begin(), out.left.end(), out.right.begin());
+    out.sampleRate = reader->sampleRate;
+    return true;
+}
+
+std::string featurePrefix (const std::string& split, const std::string& song, const std::string& stem, int label)
+{
+    std::ostringstream out;
+    csv::make_csv_writer (out).write_row (split, song, stem, label);
+    auto prefix = out.str();
+    prefix.resize (prefix.find_last_not_of ("\r\n") + 1);
+    return prefix;
 }
 
 // Cuts one stem into 5 s and 15 s windows of active audio (like Learn) and returns one CSV row per window.
@@ -223,9 +173,8 @@ int extract (const fs::path& root, const fs::path& outCsv, bool otherOnly = fals
                     std::fprintf (stderr, "skip %s/%s.wav\n", song.filename().string().c_str(), stem);
                     continue;
                 }
-                std::ostringstream prefix;
-                prefix << split << ",\"" << song.filename().string() << "\"," << stem << ',' << label;
-                for (const auto& row : windowRows (audio, prefix.str()))
+                const auto prefix = featurePrefix (split, song.filename().string(), stem, label);
+                for (const auto& row : windowRows (audio, prefix))
                 {
                     out << row << "\n";
                     ++rows;
@@ -242,52 +191,28 @@ int extract (const fs::path& root, const fs::path& outCsv, bool otherOnly = fals
 int eval (const fs::path& csv, const std::string& wantSplit)
 {
     std::ifstream in (csv);
-    std::string line;
-    std::getline (in, line); // header
+    if (!in)
+    {
+        std::fprintf (stderr, "Cannot read features: %s\n", csv.string().c_str());
+        return 1;
+    }
+    csv::CSVReader reader (in, csv::CSVFormat{});
     int confusion[kNumProfiles][kNumProfiles]{};
     std::array<int, kNumProfiles> unlabelled{}; // predictions for label -1 rows (MUSDB "other")
     int unlabelledTotal = 0;
     std::map<int, std::array<int, 2>> byWindow; // window_s -> {correct, total}
     int total = 0, correct = 0;
 
-    while (std::getline (in, line))
+    for (const auto& row : reader)
     {
-        if (line.empty()) continue;
-        // split,"song",stem,label,window_s,f0..f25  (song is quoted and may contain commas)
-        const auto q1 = line.find ('"');
-        if (q1 == std::string::npos || q1 < 1) continue;
-        const auto q2 = line.find ('"', q1 + 1);
-        if (q2 == std::string::npos || q2 + 2 > line.size()) continue;
-        const std::string split = line.substr (0, q1 - 1);
-        if (split != wantSplit) continue;
-        std::stringstream rest (line.substr (q2 + 2));
-        std::string tok;
-        int label = -1;
-        int windowS = 0;
+        constexpr std::size_t firstFeature = 5;
+        if (row.size() != firstFeature + SignalFeatures::kDim || row[0].get_sv() != wantSplit) continue;
+        int label = -1, windowS = 0;
+        if (!row[3].try_get (label) || !row[4].try_get (windowS)) continue;
+
         std::array<float, SignalFeatures::kDim> v{};
-        try
-        {
-            if (!std::getline (rest, tok, ',')) continue; // stem
-            if (!std::getline (rest, tok, ',')) continue;
-            label = std::stoi (tok);
-            if (!std::getline (rest, tok, ',')) continue;
-            windowS = std::stoi (tok);
-            bool ok = true;
-            for (auto& x : v)
-            {
-                if (!std::getline (rest, tok, ','))
-                {
-                    ok = false;
-                    break;
-                }
-                x = std::stof (tok);
-            }
-            if (!ok) continue;
-        }
-        catch (const std::exception&)
-        {
-            continue;
-        }
+        std::size_t column = firstFeature;
+        if (!std::all_of (v.begin(), v.end(), [&] (float& x) { return row[column++].try_get (x); })) continue;
 
         const auto f = SignalFeatures::fromVector (v);
 
@@ -747,27 +672,24 @@ std::map<std::string, std::string> readSlakhMeta (const fs::path& yaml)
 {
     std::map<std::string, std::string> out;
     std::ifstream in (yaml);
-    std::string line, stem, cls;
-    bool rendered = false;
-    auto flush = [&]
+    if (!in) return out;
+    try
     {
-        if (!stem.empty() && rendered && !cls.empty()) out[stem] = cls;
-    };
-    while (std::getline (in, line))
-    {
-        if (line.size() > 4 && line.rfind ("  S", 0) == 0 && line.back() == ':' && line[3] >= '0' && line[3] <= '9')
+        const auto stems = YAML::Load (in)["stems"];
+        if (!stems || !stems.IsMap()) return out;
+        for (const auto& entry : stems)
         {
-            flush();
-            stem = line.substr (2, line.size() - 3);
-            cls.clear();
-            rendered = false;
+            const auto& meta = entry.second;
+            if (!meta.IsMap() || !meta["audio_rendered"].as<bool> (false)) continue;
+            if (auto cls = meta["inst_class"].as<std::string> (std::string{}); !cls.empty())
+                out.emplace (entry.first.as<std::string>(), std::move (cls));
         }
-        else if (auto k = line.find ("inst_class: "); k != std::string::npos)
-            cls = line.substr (k + 12);
-        else if (line.find ("audio_rendered: true") != std::string::npos)
-            rendered = true;
     }
-    flush();
+    catch (const YAML::Exception& e)
+    {
+        std::fprintf (stderr, "Invalid Slakh metadata %s: %s\n", yaml.string().c_str(), e.what());
+        return {};
+    }
     return out;
 }
 
@@ -799,8 +721,6 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
     }
     std::printf ("%zu labelled stems\n", jobs.size());
 
-    const auto tmp = fs::temp_directory_path() / "justcomp_slakh";
-    fs::create_directories (tmp);
     std::ofstream out (outCsv);
     out << "split,song,stem,label,window_s";
     for (std::size_t i = 0; i < SignalFeatures::kDim; ++i)
@@ -812,35 +732,11 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
                  [&] (std::size_t i)
                  {
                      const auto& j = jobs[i];
-                     const auto wav = tmp / (std::to_string (i) + ".wav");
                      Stereo audio;
-                     bool decoded = false;
-#if defined(__APPLE__)
-                     {
-                         const std::string srcPath = j.flac.string();
-                         const std::string dstPath = wav.string();
-                         const char* argv[] = { "afconvert", "-f", "WAVE", "-d", "LEI16", srcPath.c_str(),
-                                                dstPath.c_str(), nullptr };
-                         posix_spawn_file_actions_t fa;
-                         posix_spawn_file_actions_init (&fa);
-                         posix_spawn_file_actions_addopen (&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-                         posix_spawn_file_actions_addopen (&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-                         pid_t pid = 0;
-                         const int rc =
-                             posix_spawnp (&pid, "afconvert", &fa, nullptr, const_cast<char* const*> (argv), environ);
-                         posix_spawn_file_actions_destroy (&fa);
-                         int status = 0;
-                         if (rc == 0 && waitpid (pid, &status, 0) == pid && WIFEXITED (status) &&
-                             WEXITSTATUS (status) == 0)
-                             decoded = true;
-                     }
-#endif
-                     const bool ok = decoded && readWav (wav, audio);
-                     fs::remove (wav);
-                     if (ok)
+                     if (readFlac (j.flac, audio))
                      {
                          const auto lines = windowRows (
-                             audio, j.split + ",\"slakh_" + j.track + "\"," + j.stem + "," + std::to_string (j.label),
+                             audio, featurePrefix (j.split, "slakh_" + j.track, j.stem, j.label),
                              6);
                          const std::lock_guard<std::mutex> lk (mx);
                          for (const auto& l : lines)
@@ -860,17 +756,35 @@ int extractSlakh (const fs::path& audioRoot, const fs::path& metaRoot, const fs:
 
 int main (int argc, char** argv)
 {
-    if (argc >= 4 && std::string (argv[1]) == "extract")
-        return extract (argv[2], argv[3], argc >= 5 && std::string (argv[4]) == "other");
-    if (argc >= 3 && std::string (argv[1]) == "eval") return eval (argv[2], argc >= 4 ? argv[3] : "test");
-    if (argc >= 5 && std::string (argv[1]) == "extract-slakh") return extractSlakh (argv[2], argv[3], argv[4]);
-    if (argc >= 3 && std::string (argv[1]) == "learn-check") return learnCheck (argv[2]);
-    if (argc >= 3 && std::string (argv[1]) == "ride-train")
-        return rideTrain (argv[2], argc >= 4 ? argv[3] : "src/core/RideWeights.h");
-    std::fprintf (stderr, "usage:\n  justcomp_features extract <musdb18hq_root> <out.csv>\n  justcomp_features eval "
-                          "<features.csv> [split]\n"
-                          "  justcomp_features extract-slakh <slakh_root> <metadata_root> <out.csv>\n"
-                          "  justcomp_features learn-check <musdb18hq_root>\n"
-                          "  justcomp_features ride-train <musdb18hq_root> [out_header]\n");
-    return 2;
+    CLI::App app{ "Extract training features and evaluate Smart Learn", "justcomp_features" };
+    app.require_subcommand (1);
+    std::string input, output, metadata, other, split = "test", rideHeader = "src/core/RideWeights.h";
+
+    auto& extractCmd = *app.add_subcommand ("extract", "Extract MUSDB18-HQ features");
+    extractCmd.add_option ("musdb18hq_root", input)->required();
+    extractCmd.add_option ("out.csv", output)->required();
+    extractCmd.add_option ("other", other)->check (CLI::IsMember ({ "other" }));
+    auto& evalCmd = *app.add_subcommand ("eval", "Measure classifier accuracy");
+    evalCmd.add_option ("features.csv", input)->required();
+    evalCmd.add_option ("split", split);
+    auto& slakh = *app.add_subcommand ("extract-slakh", "Extract labelled Slakh features");
+    slakh.add_option ("slakh_root", input)->required();
+    slakh.add_option ("metadata_root", metadata)->required();
+    slakh.add_option ("out.csv", output)->required();
+    auto& learn = *app.add_subcommand ("learn-check", "Check Smart Learn on stems");
+    learn.add_option ("musdb18hq_root", input)->required();
+    auto& ride = *app.add_subcommand ("ride-train", "Tune Auto-Ride on stems");
+    ride.add_option ("musdb18hq_root", input)->required();
+    ride.add_option ("out_header", rideHeader);
+
+    try { app.parse (argc, app.ensure_utf8 (argv)); }
+    catch (const CLI::ParseError& e) { return app.exit (e) == 0 ? 0 : 2; }
+
+    const auto pathFromUtf8 = [] (const std::string& arg) { return fs::path (std::u8string (arg.begin(), arg.end())); };
+    const auto root = pathFromUtf8 (input);
+    if (extractCmd.parsed()) return extract (root, pathFromUtf8 (output), !other.empty());
+    if (evalCmd.parsed()) return eval (root, split);
+    if (slakh.parsed()) return extractSlakh (root, pathFromUtf8 (metadata), pathFromUtf8 (output));
+    if (learn.parsed()) return learnCheck (root);
+    return rideTrain (root, pathFromUtf8 (rideHeader));
 }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "ui/Gauge.h"
+#include "ui/ParameterWidgets.h"
 #include "ui/Theme.h"
 #include "ui/Widgets.h"
 
@@ -66,7 +68,7 @@ private:
     justcomp::ui::DashboardLookAndFeel lnf;
 
     Page page = Page::Main;
-    juce::Rectangle<int> topRow, wordmarkArea, readoutArea, tabsBox, aiStatusArea;
+    juce::Rectangle<int> wordmarkArea, readoutArea, tabsBox, aiStatusArea;
     juce::Rectangle<int> cardArea; // the page's card: header (menus | switches), hairline, knobs
     int cardDividerY = 0;
 
@@ -86,7 +88,7 @@ private:
     justCompProcessor::Warning warning;
 
     // Hero
-    justcomp::ui::Gauge gauge;
+    justcomp::ui::Gauge gauge{ { .valueText = 0.21f, .valueWidth = 0.72f, .unitText = 0.052f, .ticks = true } };
     justcomp::ui::DynamicsVisualizer visualizer;
     justcomp::ui::StereoMeterStrip meterStrip;
     bool showCurveOnMain = false;
@@ -125,7 +127,11 @@ private:
     justCompProcessor::Telemetry lastTel{};
     float peakHoldGrDb = 0.0f;
     int peakHoldFrames = 0;
+    int visualDragDepth = 0;
     juce::String lastReadoutKey, lastAiKey;
+    juce::String lastCheckedUpdateVersion;
+    bool cachedUpdateDismissed = false;
+    bool lastSpectralDuck = false;
 
     juce::TooltipWindow tooltips{ this, 650 };
 

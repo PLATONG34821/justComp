@@ -1,13 +1,11 @@
 #include "Theme.h"
 
-#include <BinaryData.h>
-
-#include <algorithm>
-#include <cmath>
+#include "ParameterWidgets.h"
 
 namespace justcomp::ui
 {
-juce::Colour Palette::forProfile (SourceProfile p) { return juce::Colour (profileColour (p)); }
+const ButtonMetrics buttonMetrics;
+const KnobMetrics knobMetrics;
 
 namespace icons
 {
@@ -21,5 +19,4 @@ const juce::Path& pulse()
     return p;
 }
 } // namespace icons
-
 } // namespace justcomp::ui
