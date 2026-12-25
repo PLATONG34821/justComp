@@ -210,7 +210,7 @@ struct BlockMeters
 };
 
 /** Studio-grade stereo/multi-channel compressor supporting:
-    - 6 character topologies (Clean, VCA, Opto 3-stage LDR, FET, Mastering, Punch)
+    - 7 character topologies (Clean, VCA, Opto 3-stage LDR, FET, Mastering, Punch, Vari-Mu)
     - Compress / Expand / Upward / Inflate / Shape modes with Hold, Range and Floor
     - 64-bit SVF sidechain EQ (HPF/LPF/2xBell/Shelf), L/R or Mid/Side detection, Delta & Sidechain listen
     - True PDC lookahead (0..20 ms) and negative lookahead (-20..0 ms sidechain delay)
@@ -440,6 +440,9 @@ private:
     };
 
     void updateBallistics (double rate, CompStyle style);
+    void smoothSampleParams (float c, float oneMinusC, float targetActive) noexcept;
+    void stepLufsServo (double pIn, double pCp, float compPeak, bool useExt, double lufsAlpha, float peakDecay,
+                        float trimSmooth, double& inPow, double& compPow, bool& seeded, float& recentPeak) noexcept;
     void updateSidechainFilters (double effectiveSr);
     static int designSidechain (const CompParams& p, double rate, std::array<SvfCoeffs, kMaxScSections>& out);
     void setupLufsFilters (double baseSr);
@@ -495,7 +498,7 @@ private:
     float mastFastRelCoeff = 0.995f, mastSlowRelCoeff = 0.9998f;
     float autoFastRelCoeff = 0.995f, autoSlowRelCoeff = 0.9998f;
     float detReleaseAlpha = 0.99f, rmsAlpha = 0.99f, longRmsAlpha = 0.999f;
-    float specEnvAlpha = 0.99f;
+    float specEnvAlpha = 0.99f, specAttC4 = 0.95f, specRelC4 = 0.995f;
     float dcBlockAlpha = 0.9993f, optoChargeUp = 0.0004f, optoChargeDown = -0.00015f;
     float optoDetAlpha = 0.85f, punchOnsetInc = 0.015f, punchOnsetDecay = 0.999f;
     float mastSideHpAlpha = 0.985f, mastSideHpState = 0.0f;
@@ -544,8 +547,12 @@ private:
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryAlign, surroundDryAlign;
     int lastOsOrder = 0;
     bool lastMinPhaseOs = false;
+    Character lastCharacter = Character::Tube;
+    CompStyle lastStyle = CompStyle::Vca;
     bool prevLookActive = false, prevScLookActive = false, prevDryDelayActive = false;
     bool prevTpActive = false, prevExtScOsActive = false, prevDryOsActive = false;
+    bool prevSpectralActive = false, prevSurSpectralActive = false;
+    StereoMode prevSpecStereoMode = StereoMode::LR;
     bool prevSurLookActive = false, prevSurScLookActive = false, prevSurDryDelayActive = false;
     bool prevSurExtScOsActive = false, prevSurDryOsActive = false;
     bool lastUsedSurround = false;

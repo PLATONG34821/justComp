@@ -31,13 +31,9 @@ public:
     static constexpr int kTaps = 4 * kPairs - 1;
     static constexpr int kLatencySamples = 2 * kPairs - 1;
 
-    ScalarHalfbandStage2x()
-    {
-        initCoeffs();
-        reset();
-    }
+    ScalarHalfbandStage2x() { reset(); }
 
-    const auto& coefficients() const { return coeffs; }
+    const auto& coefficients() const { return kTable.coeffs; }
 
     void reset()
     {
@@ -58,7 +54,7 @@ public:
         {
             const float a = upHist[(std::size_t) ((upPos + kUpLen - (kPairs - 1 - k)) & kUpMask)];
             const float b = upHist[(std::size_t) ((upPos + kUpLen - (kPairs + k)) & kUpMask)];
-            acc += coeffs2x[(std::size_t) k] * (a + b);
+            acc += kTable.coeffs2x[(std::size_t) k] * (a + b);
         }
         out0 = acc;
 
@@ -83,7 +79,7 @@ public:
             const int d = 2 * k + 1;
             const float a = downHist[(std::size_t) ((downPos + kDownLen - (centre - d)) & kDownMask)];
             const float b = downHist[(std::size_t) ((downPos + kDownLen - (centre + d)) & kDownMask)];
-            acc += coeffs[(std::size_t) k] * (a + b);
+            acc += kTable.coeffs[(std::size_t) k] * (a + b);
         }
         downPos = (downPos + 1) & kDownMask;
         return acc;
@@ -93,8 +89,15 @@ private:
     static constexpr int kUpLen = 2 * kPairs, kUpMask = kUpLen - 1;
     static constexpr int kDownLen = 4 * kPairs, kDownMask = kDownLen - 1;
 
-    void initCoeffs()
+    struct Table
     {
+        std::array<float, kPairs> coeffs{};
+        std::array<float, kPairs> coeffs2x{};
+    };
+
+    static Table makeTable()
+    {
+        Table t;
         constexpr double beta = kPairs >= 32 ? 9.0 : 8.6; // ~89 dB / ~88 dB stopband attenuation
         const double invI0 = 1.0 / juce::dsp::SpecialFunctions::besselI0 (beta);
         double pairSum = 0.0;
@@ -113,13 +116,13 @@ private:
         const double norm = 0.25 / pairSum;
         for (int k = 0; k < kPairs; ++k)
         {
-            coeffs[(std::size_t) k] = (float) (raw[k] * norm);
-            coeffs2x[(std::size_t) k] = (float) (2.0 * raw[k] * norm);
+            t.coeffs[(std::size_t) k] = (float) (raw[k] * norm);
+            t.coeffs2x[(std::size_t) k] = (float) (2.0 * raw[k] * norm);
         }
+        return t;
     }
 
-    std::array<float, kPairs> coeffs{};
-    std::array<float, kPairs> coeffs2x{};
+    inline static const Table kTable = makeTable();
     std::array<float, kUpLen> upHist{};
     std::array<float, kDownLen> downHist{};
     int upPos = 0, downPos = 0;

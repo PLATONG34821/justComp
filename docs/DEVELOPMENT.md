@@ -68,12 +68,12 @@ On headless Linux, prefix `justcomp_uitest`, `justcomp_host_test`, and `pluginva
 |---|---|
 | `src/core/` | Real-time DSP, feature analyzer, and embedded AI (`Compressor.{h,cpp}`, `Oversampler.h`, `SimdHalfbandStage.h`, `FeatureAnalyzer.{h,cpp}`, `Analyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `SourceProfile.h`, `DenseLayer.h`, `SmartLearnRegressor.h`, `AiEngine.{h,cpp}`, `ModelWeights.h`, `RideWeights.h`; uses `juce_dsp`, `Eigen`, `RTNeural`, and `xsimd`) |
 | `src/io/` | JUCE filesystem and network helpers: `SupportPaths.h` (`JUSTCOMP_DATA_DIR`, `JUSTCOMP_NO_UPDATE_CHECK`), `UpdateCheck.{h,cpp}` (once-a-day GitHub release tag check) |
-| `src/plugin/` | JUCE plug-in layer: `PluginProcessor.{h,cpp}` (APVTS parameters, lock-free FIFO to analyzer thread, warnings, 26 factory presets, Undo/Redo, A/B, state serialization), `PluginEditor.{h,cpp}` (900 × 566 window, 7 tabs: Main, Dynamics, Spectral, Sidechain, Color, Output, AI), `StateParameters.h`, and `ui/` (`ThemeCore`, `ThemeButtons`, `Theme`, `Widgets`, `TabButton`, `PresetMenu`, `ParameterText`) |
+| `src/plugin/` | JUCE plug-in layer: `PluginProcessor.{h,cpp}` (APVTS parameters, lock-free FIFO to analyzer thread, warnings, 26 factory presets, Undo/Redo, A/B, state serialization), `PluginEditor.{h,cpp}` (900 × 566 window, 7 tabs: Main, Dynamics, Spectral, Sidechain, Color, Output, AI), `MessageBridge.h`, `StateParameters.h`, and `ui/` (`ThemeCore`, `ThemeButtons`, `Theme`, `Gauge`, `ParameterWidgets`, `PresetMenu`, `Widgets`) |
 | `tools/` | Unshipped test and dataset tools: `selftest.cpp`, `uitest.cpp`, `host_test.cpp`, `features.cpp`, `WavReader.h`, `AnalyzerChecks.h`, `StateChecks.h`, `Check.h`, `UiTest.h` |
 | `scripts/` | Python training and dataset scripts: `train_model.py` (generates `src/core/ModelWeights.h`) and `relabel_slakh.py` (relabels older Slakh CSVs to 12 classes) |
 | `resources/` | Embedded `Inter` font files (`resources/fonts/*.ttf`) and third-party license texts (`resources/fonts/OFL-LICENSE.txt`, `resources/icons/PHOSPHOR-LICENSE.txt`) |
 | `docs/` | This guide (`DEVELOPMENT.md`) and UI test screenshots (`screenshots/`) |
-| `cmake/` | Build and packaging helpers: `SuiteSetup.cmake` (JUCE 8.0.15 FetchContent, compiler policy), `SuiteTargets.cmake` (fonts, `Neargye/semver`, and compile definitions), `SuiteSimd.cmake`, `SuiteCli.cmake`, `Packaging.cmake` (macOS ad-hoc signing & local install) |
+| `cmake/` | Build and packaging helpers: `SuitePlatform.cmake` (platform defaults & macOS minimum version), `SuiteSetup.cmake` (JUCE 8.0.15 FetchContent, compiler policy), `SuiteCore.cmake` (`Eigen` & `xsimd`), `SuiteTargets.cmake` (fonts, `Neargye/semver`, and compile definitions), `SuiteCli.cmake`, `SuitePackaging.cmake` (licenses, macOS ad-hoc signing & local install) |
 | `.github/` | GitHub Actions workflows: `workflows/build.yml` (CI build, tests, `pluginval`, `auval`, zips, `.pkg`, draft release with `SHA256SUMS`) and `workflows/notify-justaudio.yml` |
 
 ## Where files go
@@ -160,7 +160,7 @@ Held-out test results for the shipped 12-source, 26-feature model:
 
 ## Shared files
 
-Files common to every **just** plug-in live under [`justAudio/shared/`](https://github.com/PLATONG34821/justAudio/tree/main/shared) and are marked at the top with a sync header (`SupportPaths.h`, `UpdateCheck.{h,cpp}`, `SourceProfile.h`, `DenseLayer.h`, `FeatureAnalyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `StateParameters.h`, `tools/Check.h`, `tools/UiTest.h`, `tools/WavReader.h`, `tools/AnalyzerChecks.h`, `tools/StateChecks.h`, `tools/host_test.cpp`, `cmake/*.cmake`, `.github/workflows/build.yml`, `.clang-format`, `.editorconfig`, and others).
+Files common to every **just** plug-in live under [`justAudio/shared/`](https://github.com/PLATONG34821/justAudio/tree/main/shared) and are marked at the top with a sync header (`SupportPaths.h`, `UpdateCheck.{h,cpp}`, `SourceProfile.h`, `DenseLayer.h`, `FeatureAnalyzer.{h,cpp}`, `AnalysisMath.h`, `Loudness.h`, `MessageBridge.h`, `StateParameters.h`, `ThemeCore.{h,cpp}`, `ThemeButtons.{h,cpp}`, `Gauge.{h,cpp}`, `ParameterWidgets.{h,cpp}`, `PresetMenu.h`, `tools/Check.h`, `tools/UiTest.h`, `tools/WavReader.h`, `tools/AnalyzerChecks.h`, `tools/StateChecks.h`, `tools/host_test.cpp`, `cmake/*.cmake`, `.github/workflows/build.yml`, `.clang-format`, `.editorconfig`, and others).
 
 Edit those files in `justAudio/shared/`, then sync and verify from the `justAudio` root before committing:
 

@@ -4,6 +4,7 @@
 #include "../core/Analyzer.h"
 #include "../core/Compressor.h"
 #include "../io/UpdateCheck.h"
+#include "MessageBridge.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -12,7 +13,6 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -336,6 +336,9 @@ private:
     double syncFreePpq = 0.0;             // tempo-sync beat position while the host is stopped
     std::atomic<double> hostBpm{ 120.0 }; // last host tempo seen by processBlock
     int lfeChannel = -1;                  // LFE index in the main bus (surround), cached in prepareToPlay
+    std::array<float, justcomp::Compressor::kMaxSurroundCh> surroundMixL{}, surroundMixR{};
+    int surroundMixCount = 0;
+    bool surroundHasRight = false;
 
     // Scope ring buffer (~60 Hz columns written from audio thread via atomic fields)
     struct AtomicScopePoint
@@ -368,34 +371,7 @@ private:
     Warning heldWarning;
     juce::String currentPresetName{ "Init" };
     std::atomic<int> suppressIntensityCallback{ 0 };
-    struct CallbackGuard
-    {
-        std::mutex mutex;
-        bool alive = true;
-    };
-    struct DispatchTimer final : private juce::Timer
-    {
-        DispatchTimer (std::shared_ptr<CallbackGuard> g, std::function<void()> onTick)
-            : guard (std::move (g)), tick (std::move (onTick))
-        {
-            startTimer (15);
-        }
-        ~DispatchTimer() override { stopTimer(); }
-        void timerCallback() override
-        {
-            const std::lock_guard<std::mutex> lock (guard->mutex);
-            if (!guard->alive)
-            {
-                stopTimer();
-                return;
-            }
-            tick();
-        }
-        std::shared_ptr<CallbackGuard> guard;
-        std::function<void()> tick;
-    };
-    std::shared_ptr<CallbackGuard> callbackGuard = std::make_shared<CallbackGuard>();
-    std::unique_ptr<DispatchTimer> dispatchTimer;
+    justcomp::MessageBridge messageBridge;
     std::atomic<bool> learnThreadCancel{ false };
     std::atomic<bool> refMatchCancel{ false };
     std::atomic<std::uint64_t> refMatchGeneration{ 0 };

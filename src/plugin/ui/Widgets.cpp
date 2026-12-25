@@ -7,16 +7,6 @@ namespace justcomp::ui
 {
 namespace
 {
-constexpr float pi = juce::MathConstants<float>::pi;
-constexpr float gaugeStart = -0.75f * pi, gaugeEnd = 0.75f * pi;
-
-juce::ColourGradient accentGradient (juce::Rectangle<float> r, bool warnTint)
-{
-    const auto to = warnTint ? Palette::warn : Palette::accentTo;
-    const auto from = warnTint ? Palette::accentTo.interpolatedWith (Palette::warn, 0.45f) : Palette::accentFrom;
-    return juce::ColourGradient (from, r.getX(), r.getBottom(), to, r.getRight(), r.getY(), false);
-}
-
 float transferOutputDb (float inDb, const CompParams& p, float extraAutoLufsDb)
 {
     const float gr = Compressor::computeGainChangeDb (inDb, p);
@@ -37,109 +27,6 @@ float plotYFromDb (juce::Rectangle<float> plot, float db)
     return juce::jmap (juce::jlimit (-60.0f, 0.0f, db), -60.0f, 0.0f, plot.getBottom(), plot.getY());
 }
 } // namespace
-
-// ============================================================================ Gauge
-Gauge::Layout Gauge::layout() const
-{
-    const auto bounds = getLocalBounds().toFloat();
-    Layout l;
-    l.size = std::min (bounds.getWidth(), bounds.getHeight());
-    l.outer = bounds.withSizeKeepingCentre (l.size, l.size).reduced (4.0f);
-    l.disc = l.outer.reduced (l.size * 0.14f);
-    const auto& d = l.disc;
-    l.caption = { d.getX(), d.getY() + d.getHeight() * 0.18f, d.getWidth(), l.size * 0.06f };
-    l.value = d.withSizeKeepingCentre (d.getWidth() * 0.72f, l.size * 0.25f);
-    l.unit = { d.getX(), l.outer.getCentreY() + l.size * 0.13f, d.getWidth(), l.size * 0.07f };
-    return l;
-}
-
-Gauge::Lines Gauge::lines() const
-{
-    const auto l = layout();
-    return { l.caption.getCentreY(), l.value.getCentreY(), l.unit.getCentreY() };
-}
-
-void Gauge::paint (juce::Graphics& g)
-{
-    const auto l = layout();
-    const float size = l.size;
-    const auto& outer = l.outer;
-    const auto& disc = l.disc;
-    const auto c = outer.getCentre();
-
-    if (state.autoRideGlow)
-    {
-        g.setColour (Palette::rideGlow.withAlpha (0.10f));
-        g.drawEllipse (outer.expanded (1.5f), 3.0f);
-    }
-
-    g.setColour (state.autoRideGlow ? Palette::accentTo.withAlpha (0.35f) : Palette::hairline);
-    g.drawEllipse (outer, 1.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1d1e21), c.x, c.y - disc.getHeight() * 0.5f,
-                                             juce::Colour (0xff121315), c.x, c.y + disc.getHeight() * 0.5f, false));
-    g.fillEllipse (disc);
-    g.setColour (juce::Colours::white.withAlpha (0.07f));
-    g.drawEllipse (disc, 1.0f);
-
-    const float arcR = (outer.getWidth() * 0.5f) - size * 0.07f;
-    const float thickness = size * 0.045f;
-
-    juce::Path track;
-    track.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, gaugeStart, gaugeEnd, true);
-    g.setColour (juce::Colours::white.withAlpha (0.06f));
-    g.strokePath (track, juce::PathStrokeType (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
-
-    g.setColour (juce::Colours::white.withAlpha (0.14f));
-    for (int t = 0; t <= 6; ++t)
-    {
-        const float ang = juce::jmap ((float) t / 6.0f, gaugeStart, gaugeEnd);
-        const float r0 = arcR + thickness * 0.65f, r1 = r0 + 2.5f;
-        g.drawLine ({ c.getPointOnCircumference (r0, ang), c.getPointOnCircumference (r1, ang) }, 1.0f);
-    }
-
-    if (state.fraction > 0.002)
-    {
-        const float end = juce::jmap ((float) juce::jlimit (0.0, 1.0, state.fraction), gaugeStart, gaugeEnd);
-        juce::Path arc;
-        arc.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, gaugeStart, std::max (end, gaugeStart + 0.015f), true);
-        if (state.autoRideGlow)
-        {
-            g.setColour (Palette::accentTo.withAlpha (0.14f));
-            g.strokePath (
-                arc, juce::PathStrokeType (thickness * 1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
-        }
-        g.setGradientFill (accentGradient (outer, state.warnTint));
-        g.strokePath (arc, juce::PathStrokeType (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
-    }
-
-    if (state.peakFraction > 0.01)
-    {
-        const float ang = juce::jmap ((float) juce::jlimit (0.0, 1.0, state.peakFraction), gaugeStart, gaugeEnd);
-        const float r0 = arcR - thickness * 0.55f, r1 = arcR + thickness * 0.55f;
-        g.setColour (Palette::text.withAlpha (0.65f));
-        g.drawLine ({ c.getPointOnCircumference (r0, ang), c.getPointOnCircumference (r1, ang) }, 1.5f);
-    }
-
-    g.setColour (Palette::dim);
-    {
-        const auto caption = state.caption.toUpperCase();
-        auto f = capsFont (size * 0.04f);
-        const float maxW = disc.getWidth() * 0.80f;
-        const float w = juce::GlyphArrangement::getStringWidth (f, caption);
-        if (w > maxW) f = capsFont (size * 0.04f * std::max (0.7f, maxW / w));
-        g.setFont (f);
-        g.drawText (caption, l.caption, juce::Justification::centred, true);
-    }
-    g.setColour (Palette::text);
-    g.setFont (font (Weight::ExtraLight, size * 0.21f));
-    g.drawFittedText (state.value, l.value.toNearestInt(), juce::Justification::centred, 1, 0.65f);
-    g.setColour (Palette::dim);
-    g.setFont (font (Weight::Light, size * 0.052f));
-    g.drawText (state.unit, l.unit, juce::Justification::centred, false);
-}
-
-// ============================================================================ TabButton
-
 
 // ============================================================================ DynamicsVisualizer
 void DynamicsVisualizer::update (
@@ -196,13 +83,8 @@ void DynamicsVisualizer::update (
 
 void DynamicsVisualizer::paint (juce::Graphics& g)
 {
-    const auto outer = getLocalBounds().toFloat();
-    g.setColour (Palette::panelFill);
-    g.fillRoundedRectangle (outer, 12.0f);
-    g.setColour (Palette::panelBorder);
-    g.drawRoundedRectangle (outer.reduced (0.5f), 12.0f, 1.0f);
-
-    const auto inner = outer.reduced (14.0f, 9.0f);
+    paintPanel (g, getLocalBounds());
+    const auto inner = getLocalBounds().toFloat().reduced (14.0f, 9.0f);
     if (mode == Mode::Scope)
         paintScope (g, inner);
     else if (mode == Mode::Curve)
@@ -221,7 +103,11 @@ void DynamicsVisualizer::pushSidechain (const float* samples, int numSamples)
 {
     const int n = std::min (numSamples, kFftSize);
     std::fill (fftData.begin(), fftData.end(), 0.0f);
-    std::copy_n (samples + (numSamples - n), n, fftData.begin());
+    for (int i = 0; i < n; ++i)
+    {
+        const float s = samples[numSamples - n + i];
+        fftData[(size_t) i] = std::isfinite (s) ? std::clamp (s, -1.0e6f, 1.0e6f) : 0.0f;
+    }
     window.multiplyWithWindowingTable (fftData.data(), (size_t) kFftSize);
     fft.performFrequencyOnlyForwardTransform (fftData.data(), true);
 
@@ -425,7 +311,7 @@ void DynamicsVisualizer::paintSpectrum (juce::Graphics& g, juce::Rectangle<float
     g.setFont (capsFont (9.5f));
     g.setColour (Palette::dim);
     const juce::String title = tel.effectiveParams.listen == ListenMode::Sidechain
-                                   ? juce::String::fromUTF8 ("SIDECHAIN EQ  \xc2\xb7  LISTENING")
+                                   ? "SIDECHAIN EQ" + dot() + "LISTENING"
                                : tel.effectiveParams.spectral > 0.005f ? juce::String ("SC EQ + SPECTRAL")
                                                                        : juce::String ("SIDECHAIN EQ");
     g.drawText (title, area.withHeight (12.0f), juce::Justification::topLeft, false);
@@ -436,7 +322,7 @@ void DynamicsVisualizer::paintSpectrum (juce::Graphics& g, juce::Rectangle<float
     g.setColour (shown >= 0 ? Palette::text : Palette::faint);
     g.drawText (
         shown >= 0 ? juce::String (ns[(size_t) shown].name) + "   " + ns[(size_t) shown].readout
-                   : juce::String::fromUTF8 ("drag a node  \xc2\xb7  wheel = Q / slope  \xc2\xb7  double-click = off"),
+                   : "drag a node" + dot() + "wheel = Q / slope" + dot() + "double-click = off",
         area.withHeight (12.0f).withTrimmedLeft (120.0f).withWidth (420.0f), juce::Justification::topLeft, false);
 }
 
@@ -467,10 +353,36 @@ float DynamicsVisualizer::curveRatioHandleInDb() const
     return std::min (-4.0f, tel.baseParams.thresholdDb + 16.0f);
 }
 
+void DynamicsVisualizer::endDrag()
+{
+    if (dragTarget != DragTarget::None)
+    {
+        if (onNodeEdit)
+        {
+            if (dragTarget == DragTarget::CurveRatio)
+                onNodeEdit ("ratio", tel.baseParams.ratio, 2);
+            else
+                onNodeEdit ("threshold", tel.baseParams.thresholdDb, 2);
+        }
+        dragTarget = DragTarget::None;
+        repaint();
+    }
+    if (dragNode >= 0)
+    {
+        if (onNodeEdit)
+        {
+            const auto n = nodes()[(size_t) dragNode];
+            onNodeEdit (n.freqId, n.hz, 2);
+            if (n.gainId != nullptr) onNodeEdit (n.gainId, n.db, 2);
+        }
+        dragNode = -1;
+        repaint();
+    }
+}
+
 void DynamicsVisualizer::mouseDown (const juce::MouseEvent& e)
 {
-    dragNode = -1;
-    dragTarget = DragTarget::None;
+    endDrag();
 
     if (mode == Mode::Scope && onNodeEdit)
     {
@@ -590,25 +502,7 @@ void DynamicsVisualizer::mouseDrag (const juce::MouseEvent& e)
     if (n.gainId != nullptr) onNodeEdit (n.gainId, juce::jlimit (-18.0f, 18.0f, eqDbFromY (e.position.y)), 1);
 }
 
-void DynamicsVisualizer::mouseUp (const juce::MouseEvent&)
-{
-    if (dragTarget != DragTarget::None && onNodeEdit)
-    {
-        if (dragTarget == DragTarget::CurveRatio)
-            onNodeEdit ("ratio", tel.baseParams.ratio, 2);
-        else
-            onNodeEdit ("threshold", tel.baseParams.thresholdDb, 2);
-        dragTarget = DragTarget::None;
-        repaint();
-        return;
-    }
-    if (dragNode < 0) return;
-    const auto n = nodes()[(size_t) dragNode];
-    onNodeEdit (n.freqId, n.hz, 2);
-    if (n.gainId != nullptr) onNodeEdit (n.gainId, n.db, 2);
-    dragNode = -1;
-    repaint();
-}
+void DynamicsVisualizer::mouseUp (const juce::MouseEvent&) { endDrag(); }
 
 void DynamicsVisualizer::mouseMove (const juce::MouseEvent& e)
 {
@@ -673,10 +567,10 @@ void DynamicsVisualizer::mouseExit (const juce::MouseEvent&)
 
 void DynamicsVisualizer::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
-    if (mode == Mode::Curve && onNodeEdit && std::fabs (wheel.deltaY) >= 1.0e-4f)
+    const float notches = wheelNotches (wheel);
+    if (mode == Mode::Curve && onNodeEdit && !juce::exactlyEqual (notches, 0.0f))
     {
-        const float step = wheel.deltaY > 0.0f ? 1.5f : -1.5f;
-        const float nextKnee = juce::jlimit (0.0f, 60.0f, tel.baseParams.kneeDb + step);
+        const float nextKnee = juce::jlimit (0.0f, 60.0f, tel.baseParams.kneeDb + notches * 1.5f);
         onNodeEdit ("knee", nextKnee, 0);
         onNodeEdit ("knee", nextKnee, 1);
         onNodeEdit ("knee", nextKnee, 2);
@@ -684,19 +578,21 @@ void DynamicsVisualizer::mouseWheelMove (const juce::MouseEvent& e, const juce::
     }
     // Wheel over a bell = Q, over HPF / LPF = slope.
     const int i = mode == Mode::Spectrum && onNodeEdit ? nodeAt (e.position) : -1;
-    if (i < 0 || std::fabs (wheel.deltaY) < 1.0e-4f) return;
+    if (i < 0) return;
     const auto n = nodes()[(size_t) i];
     if (n.wheelId == nullptr) return;
-    const bool up = wheel.deltaY > 0.0f;
     float v;
     if (n.gainId == nullptr) // pass filter: step slope
     {
+        const int steps = slopeWheel.add (wheel);
+        if (steps == 0) return;
         const int cur = i == 0 ? tel.baseParams.scHpfSlope : tel.baseParams.scLpfSlope;
-        v = (float) juce::jlimit (0, 2, cur + (up ? 1 : -1));
+        v = (float) juce::jlimit (0, 2, cur + steps);
     }
     else
     {
-        v = juce::jlimit (0.3f, 8.0f, n.q * (up ? 1.12f : 1.0f / 1.12f));
+        if (juce::exactlyEqual (notches, 0.0f)) return;
+        v = juce::jlimit (0.3f, 8.0f, n.q * std::pow (1.12f, notches));
     }
     onNodeEdit (n.wheelId, v, 0);
     onNodeEdit (n.wheelId, v, 1);
@@ -835,7 +731,7 @@ void DynamicsVisualizer::paintScope (juce::Graphics& g, juce::Rectangle<float> a
     if (rideEnabled && std::fabs (tel.effectiveParams.thresholdDb - tel.baseParams.thresholdDb) > 0.15f)
     {
         const float yRideThresh = plotYFromDb (area, tel.effectiveParams.thresholdDb);
-        g.setColour (Palette::rideGlow.withAlpha (0.75f));
+        g.setColour (Palette::live.withAlpha (0.75f));
         g.drawLine (area.getX(), yRideThresh, area.getRight(), yRideThresh, 1.2f);
     }
 }
@@ -912,9 +808,9 @@ void DynamicsVisualizer::paintCurve (juce::Graphics& g, juce::Rectangle<float> a
             const float rx = plotXFromDb (plot, rIn);
             const float ry = plotYFromDb (plot, transferOutputDb (rIn, tel.effectiveParams, tel.autoLufsTrimDb));
             const bool rHot = (dragTarget == DragTarget::CurveRatio || hoverTarget == DragTarget::CurveRatio);
-            g.setColour (Palette::rideGlow.withAlpha (rHot ? 0.45f : 0.20f));
+            g.setColour (Palette::live.withAlpha (rHot ? 0.45f : 0.20f));
             g.fillEllipse (rx - 7.0f, ry - 7.0f, 14.0f, 14.0f);
-            g.setColour (Palette::rideGlow);
+            g.setColour (Palette::live);
             g.drawEllipse (rx - 3.5f, ry - 3.5f, 7.0f, 7.0f, 1.5f);
         }
     }
@@ -948,8 +844,6 @@ void StereoMeterStrip::update (const justCompProcessor::Telemetry& t)
     const float prevGrHL = grHoldL, prevGrHR = grHoldR, prevPeakTp = peakTpDb;
     const bool prevClipped = tpClipped;
 
-    const bool ms = t.effectiveParams.stereoMode != StereoMode::LR;
-    juce::ignoreUnused (ms);
     auto stepPeakHold = [] (float cur, float& hold, int& cnt)
     {
         if (cur >= hold)
@@ -1008,13 +902,8 @@ void StereoMeterStrip::mouseDown (const juce::MouseEvent&)
 
 void StereoMeterStrip::paint (juce::Graphics& g)
 {
-    const auto outer = getLocalBounds().toFloat();
-    g.setColour (Palette::panelFill);
-    g.fillRoundedRectangle (outer, 12.0f);
-    g.setColour (Palette::panelBorder);
-    g.drawRoundedRectangle (outer.reduced (0.5f), 12.0f, 1.0f);
-
-    auto r = outer.reduced (8.0f, 7.0f);
+    paintPanel (g, getLocalBounds());
+    auto r = getLocalBounds().toFloat().reduced (8.0f, 7.0f);
     const auto clipBox = r.removeFromTop (18.0f);
     r.removeFromTop (5.0f);
 
@@ -1056,12 +945,19 @@ void StereoMeterStrip::paint (juce::Graphics& g)
                 const float hold = ch == 0 ? grHoldL : grHoldR;
                 const float f = juce::jlimit (0.0f, 1.0f, val / grMax);
                 const float fh = juce::jlimit (0.0f, 1.0f, hold / grMax);
-                g.setColour (Palette::accentTo);
-                if (f > 0.005f) g.fillRoundedRectangle (bar.withHeight (bar.getHeight() * f), 2.0f);
+                g.setColour (tel.gainIsBoost ? Palette::live : Palette::accentTo);
+                if (f > 0.005f)
+                {
+                    const auto fill = tel.gainIsBoost ? bar.withTop (bar.getBottom() - bar.getHeight() * f)
+                                                      : bar.withHeight (bar.getHeight() * f);
+                    g.fillRoundedRectangle (fill, 2.0f);
+                }
                 if (fh > 0.01f)
                 {
                     g.setColour (Palette::text.withAlpha (0.75f));
-                    g.fillRect (bar.getX(), bar.getY() + bar.getHeight() * fh - 1.0f, bar.getWidth(), 1.5f);
+                    const float y = tel.gainIsBoost ? (bar.getBottom() - bar.getHeight() * fh)
+                                                    : (bar.getY() + bar.getHeight() * fh - 1.0f);
+                    g.fillRect (bar.getX(), y, bar.getWidth(), 1.5f);
                 }
             }
             else
@@ -1083,252 +979,4 @@ void StereoMeterStrip::paint (juce::Graphics& g)
     }
 }
 
-// ============================================================================ Knob
-namespace
-{
-constexpr float knobStart = -0.75f * pi, knobEnd = 0.75f * pi;
-}
-
-Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, juce::String labelText,
-            std::function<juce::String (float)> formatter, bool bipolarFromZero)
-    : param (*apvts.getParameter (paramId)), label (std::move (labelText)), formatValue (std::move (formatter)),
-      bipolar (bipolarFromZero),
-      attachment (
-          param,
-          [this] (float v)
-          {
-              currentPlain = v;
-              valueLabel.setText (formatValue (v), juce::dontSendNotification);
-              repaint();
-          },
-          apvts.undoManager)
-{
-    setName (paramId);
-    setTitle (label);
-    setRepaintsOnMouseActivity (true);
-
-    valueLabel.setJustificationType (juce::Justification::centred);
-    valueLabel.setFont (font (Weight::Regular, 14.0f));
-    valueLabel.setColour (juce::Label::textColourId, Palette::text);
-    valueLabel.setColour (juce::Label::backgroundWhenEditingColourId, juce::Colours::black.withAlpha (0.35f));
-    valueLabel.setColour (juce::Label::textWhenEditingColourId, Palette::text);
-    valueLabel.setColour (juce::Label::outlineWhenEditingColourId, Palette::accentTo.withAlpha (0.6f));
-    valueLabel.setEditable (false, true, false);
-    valueLabel.setTooltip ("Double-click to type a value");
-    valueLabel.onEditorShow = [this]
-    {
-        if (auto* ed = valueLabel.getCurrentTextEditor()) ed->setJustification (juce::Justification::centred);
-    };
-    valueLabel.onTextChange = [this]
-    {
-        const float v = parseText (valueLabel.getText());
-        attachment.setValueAsCompleteGesture (param.getNormalisableRange().snapToLegalValue (v));
-        valueLabel.setText (formatValue (currentPlain), juce::dontSendNotification);
-    };
-    addAndMakeVisible (valueLabel);
-
-    attachment.sendInitialUpdate();
-    effectivePlain = currentPlain;
-}
-
-float Knob::parseText (const juce::String& text) const
-{
-    return parseParameterText (param, text, parseOptions);
-}
-
-void Knob::setEffectiveValue (float eff, bool show)
-{
-    if (std::fabs (effectivePlain - eff) < 0.02f && effectiveVisible == show) return;
-    effectivePlain = eff;
-    effectiveVisible = show;
-    repaint();
-}
-
-juce::Rectangle<float> Knob::ringBounds() const
-{
-    const auto r = getLocalBounds().toFloat().withTrimmedTop (20.0f).withTrimmedBottom (24.0f);
-    const float d = std::min (r.getWidth(), r.getHeight());
-    return r.withSizeKeepingCentre (d, d);
-}
-
-void Knob::resized()
-{
-    valueLabel.setBounds (
-        getLocalBounds().removeFromBottom (22).withSizeKeepingCentre (std::min (getWidth(), 110), 22));
-}
-
-void Knob::paint (juce::Graphics& g)
-{
-    const bool hot = isMouseOverOrDragging();
-    g.setFont (capsFont (10.0f));
-    g.setColour (hot ? Palette::text : Palette::dim);
-    g.drawText (label.toUpperCase(), getLocalBounds().removeFromTop (16), juce::Justification::centred, false);
-
-    const auto ring = ringBounds();
-    const float radius = ring.getWidth() * 0.5f - 3.0f;
-    const auto c = ring.getCentre();
-    auto arc = [&] (float a0, float a1)
-    {
-        juce::Path p;
-        p.addCentredArc (c.x, c.y, radius, radius, 0.0f, a0, a1, true);
-        return p;
-    };
-    const juce::PathStrokeType stroke (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-
-    // Faint disc + track, a small echo of the gain-reduction gauge
-    g.setColour (juce::Colours::black.withAlpha (0.16f));
-    g.fillEllipse (ring.reduced (9.0f));
-    g.setColour (Palette::hairline);
-    g.drawEllipse (ring.reduced (9.0f), 1.0f);
-    g.setColour (juce::Colours::white.withAlpha (hot ? 0.12f : 0.08f));
-    g.strokePath (arc (knobStart, knobEnd), stroke);
-
-    const float norm = juce::jlimit (0.0f, 1.0f, param.convertTo0to1 (currentPlain));
-    const float zero = bipolar ? juce::jlimit (0.0f, 1.0f, param.convertTo0to1 (0.0f)) : 0.0f;
-    auto angleOf = [] (float n) { return juce::jmap (n, knobStart, knobEnd); };
-    if (std::fabs (norm - zero) > 0.002f)
-    {
-        g.setGradientFill (juce::ColourGradient (Palette::accentFrom, ring.getX(), ring.getBottom(), Palette::accentTo,
-                                                 ring.getRight(), ring.getY(), false));
-        g.strokePath (arc (angleOf (std::min (zero, norm)), angleOf (std::max (zero, norm))), stroke);
-    }
-
-    // Pointer on the disc edge
-    const float a = angleOf (norm);
-    g.setColour (Palette::text);
-    g.drawLine ({ c.getPointOnCircumference (radius - 15.0f, a), c.getPointOnCircumference (radius - 9.0f, a) }, 1.6f);
-
-    if (effectiveVisible)
-    {
-        const float ae = angleOf (juce::jlimit (0.0f, 1.0f, param.convertTo0to1 (effectivePlain)));
-        const auto pe = c.getPointOnCircumference (radius, ae);
-        g.setColour (Palette::rideGlow);
-        g.fillEllipse (pe.x - 3.5f, pe.y - 3.5f, 7.0f, 7.0f);
-    }
-}
-
-void Knob::setNormalised (float norm, bool asGesture)
-{
-    const float plain = param.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, norm));
-    if (asGesture)
-        attachment.setValueAsPartOfGesture (plain);
-    else
-        attachment.setValueAsCompleteGesture (plain);
-}
-
-void Knob::mouseDown (const juce::MouseEvent& e)
-{
-    dragging = true;
-    dragStartNorm = param.convertTo0to1 (currentPlain);
-    dragStartY = e.position.y;
-    attachment.beginGesture();
-    repaint();
-}
-
-void Knob::mouseDrag (const juce::MouseEvent& e)
-{
-    if (!dragging) return;
-    const float pixelsForFullRange = e.mods.isShiftDown() ? 900.0f : 180.0f;
-    setNormalised (dragStartNorm + (dragStartY - e.position.y) / pixelsForFullRange, true);
-}
-
-void Knob::mouseUp (const juce::MouseEvent&)
-{
-    if (!dragging) return;
-    dragging = false;
-    attachment.endGesture();
-    repaint();
-}
-
-void Knob::mouseDoubleClick (const juce::MouseEvent&)
-{
-    attachment.setValueAsCompleteGesture (param.convertFrom0to1 (param.getDefaultValue()));
-}
-
-void Knob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
-{
-    if (std::fabs (wheel.deltaY) < 1.0e-4f) return;
-    const float step = e.mods.isShiftDown() ? 0.01f : 0.05f;
-    setNormalised (param.convertTo0to1 (currentPlain) + (wheel.deltaY > 0.0f ? step : -step), false);
-}
-
-// ============================================================================ ChoiceMenu
-ChoiceMenu::ChoiceMenu (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId,
-                        juce::String captionText)
-    : param (dynamic_cast<juce::AudioParameterChoice&> (*apvts.getParameter (paramId))),
-      caption (std::move (captionText)),
-      attachment (
-          param,
-          [this] (float v)
-          {
-              index = juce::roundToInt (v);
-              repaint();
-          },
-          apvts.undoManager)
-{
-    setName (paramId);
-    setTitle (caption);
-    setRepaintsOnMouseActivity (true);
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
-    attachment.sendInitialUpdate();
-}
-
-void ChoiceMenu::select (int i)
-{
-    attachment.setValueAsCompleteGesture ((float) juce::jlimit (0, param.choices.size() - 1, i));
-}
-
-int ChoiceMenu::idealWidth() const
-{
-    float widest = 0.0f;
-    for (const auto& c : param.choices)
-        widest = std::max (widest, juce::GlyphArrangement::getStringWidth (font (Weight::Regular, 13.0f), c));
-    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption.toUpperCase()) + widest) +
-           46;
-}
-
-void ChoiceMenu::paint (juce::Graphics& g)
-{
-    // Flat: it sits in a card header, so only hover gets a soft fill.
-    const auto r = getLocalBounds().toFloat().reduced (0.5f);
-    const bool over = isMouseOver();
-    if (over)
-    {
-        g.setColour (juce::Colours::white.withAlpha (0.05f));
-        g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
-    }
-
-    auto t = getLocalBounds().reduced (10, 0);
-    g.setFont (capsFont (10.0f));
-    g.setColour (Palette::dim);
-    const int cw =
-        (int) std::ceil (juce::GlyphArrangement::getStringWidth (capsFont (10.0f), caption.toUpperCase())) + 10;
-    g.drawText (caption.toUpperCase(), t.removeFromLeft (cw), juce::Justification::centredLeft, false);
-
-    // Chevron
-    auto chev = t.removeFromRight (10).toFloat().withSizeKeepingCentre (8.0f, 5.0f);
-    juce::Path p;
-    p.startNewSubPath (chev.getX(), chev.getY());
-    p.lineTo (chev.getCentreX(), chev.getBottom());
-    p.lineTo (chev.getRight(), chev.getY());
-    g.setColour (over ? Palette::text : Palette::dim);
-    g.strokePath (p, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    g.setFont (font (Weight::Regular, 13.0f));
-    g.setColour (Palette::text);
-    g.drawText (param.choices[index], t, juce::Justification::centredLeft, false);
-}
-
-void ChoiceMenu::mouseDown (const juce::MouseEvent&)
-{
-    juce::PopupMenu menu;
-    for (int i = 0; i < param.choices.size(); ++i)
-        menu.addItem (i + 1, param.choices[i], true, i == index);
-    juce::Component::SafePointer<ChoiceMenu> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMinimumWidth (getWidth()),
-                        [safe] (int result)
-                        {
-                            if (safe != nullptr && result > 0) safe->select (result - 1);
-                        });
-}
 } // namespace justcomp::ui

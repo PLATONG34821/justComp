@@ -2128,6 +2128,133 @@ int main()
                    "Huge 1e20f finite spike does not latch detector/spectral envelopes at +inf (GR recovered to " +
                        std::to_string (meters.gainReductionDb) + " dB, spec " + std::to_string (maxSpecAfter) + " dB)");
         }
+
+        // 13d. Spectral telemetry clears when disabled or in MidOnly on pure Side, lookahead+OS order switch stays clean,
+        // hot +24 dB FET converges, and Quad / 5.0 / 7.1.2 surround LUFS weights follow BS.1770-4 / BS.2051.
+        {
+            // Spectral telemetry clear + MidOnly Side isolation
+            Compressor c;
+            c.prepare (sr);
+            CompParams sp;
+            sp.spectral = 1.0f;
+            sp.thresholdDb = -24.0f;
+            sp.ratio = 6.0f;
+            sp.autoLufsMatch = false;
+            c.setParams (sp, true);
+            std::vector<float> l (4096), r (4096);
+            for (std::size_t i = 0; i < l.size(); ++i)
+                l[i] = r[i] = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+            c.process (l.data(), r.data(), l.size());
+            const auto cutsOn = c.spectralCutsDb();
+            const float maxOn = *std::max_element (cutsOn.begin(), cutsOn.end());
+
+            sp.spectral = 0.0f;
+            c.setParams (sp, true);
+            c.process (l.data(), r.data(), 512);
+            const auto cutsOff = c.spectralCutsDb();
+            const float maxOff = *std::max_element (cutsOff.begin(), cutsOff.end());
+
+            sp.spectral = 1.0f;
+            sp.stereoMode = StereoMode::MidOnly;
+            c.setParams (sp, true);
+            for (std::size_t i = 0; i < l.size(); ++i)
+            {
+                const float s = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+                l[i] = s;
+                r[i] = -s; // pure Side
+            }
+            c.process (l.data(), r.data(), l.size());
+            const auto cutsMidOnly = c.spectralCutsDb();
+            const float maxMidOnlySide = *std::max_element (cutsMidOnly.begin(), cutsMidOnly.end());
+            check (maxOn > 0.1f && maxOff < 1.0e-5f && maxMidOnlySide < 1.0e-5f,
+                   "spectralCutsDb resets when Spectral=0 (" + std::to_string (maxOff) +
+                       " dB) and ignores Side in MidOnly (" + std::to_string (maxMidOnlySide) + " dB)");
+
+            // Lookahead + oversampling order switch stays clean without leaking stale delay audio
+            Compressor cOs;
+            cOs.prepare (sr);
+            CompParams osP;
+            osP.lookaheadMs = 10.0f;
+            osP.oversamplingOrder = 1; // 2x
+            osP.autoLufsMatch = false;
+            cOs.setParams (osP, true);
+            for (std::size_t i = 0; i < l.size(); ++i)
+                l[i] = r[i] = 0.6f * (float) std::sin (2.0 * std::numbers::pi * 600.0 * (double) i / sr);
+            cOs.process (l.data(), r.data(), l.size());
+            osP.oversamplingOrder = 2; // 4x
+            cOs.setParams (osP, false);
+            std::fill (l.begin(), l.end(), 0.0f);
+            std::fill (r.begin(), r.end(), 0.0f);
+            cOs.process (l.data(), r.data(), l.size());
+            float leak = 0.0f;
+            bool osFin = true;
+            for (std::size_t i = 0; i < l.size(); ++i)
+            {
+                osFin = osFin && std::isfinite (l[i]) && std::isfinite (r[i]);
+                leak = std::max (leak, std::max (std::fabs (l[i]), std::fabs (r[i])));
+            }
+            check (osFin && leak < 1.0e-3f,
+                   "Lookahead + OS order change clears lookahead delay cleanly (leak " + std::to_string (leak) + ")");
+
+            // Hot +24 dB FET Newton solver convergence
+            Compressor cFet;
+            cFet.prepare (sr);
+            CompParams fetP;
+            fetP.style = CompStyle::Fet;
+            fetP.thresholdDb = -24.0f;
+            fetP.ratio = 20.0f;
+            fetP.attackMs = 0.2f;
+            fetP.releaseMs = 50.0f;
+            fetP.autoLufsMatch = false;
+            cFet.setParams (fetP, true);
+            for (std::size_t i = 0; i < l.size(); ++i)
+                l[i] = r[i] = 16.0f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+            const auto fm = cFet.process (l.data(), r.data(), l.size());
+            bool fetOk = std::isfinite (fm.gainReductionDb);
+            float fetMax = 0.0f;
+            for (std::size_t i = 0; i < l.size(); ++i)
+            {
+                fetOk = fetOk && std::isfinite (l[i]) && std::isfinite (r[i]);
+                fetMax = std::max (fetMax, std::fabs (l[i]));
+            }
+            check (fetOk && fetMax < 20.0f && fm.gainReductionDb > 10.0f,
+                   "Hot +24 dBFS FET stays finite and controlled (peak " + std::to_string (fetMax) + ", GR " +
+                       std::to_string (fm.gainReductionDb) + " dB)");
+
+            // Quad (4 ch), 5.0 (5 ch), and 7.1.2 (10 ch) BS.1770-4 / BS.2051 surround LUFS weights
+            auto measureSingleChLufs = [&] (int nCh, int activeCh, int lfeCh = -1)
+            {
+                Compressor cs;
+                cs.prepare (sr, nCh);
+                CompParams cp;
+                cp.bypass = true;
+                cp.autoLufsMatch = false;
+                cp.softClip = false;
+                cs.setParams (cp, true);
+                const std::size_t len = (std::size_t) sr * 2;
+                std::vector<std::vector<float>> bufs ((std::size_t) nCh, std::vector<float> (len, 0.0f));
+                const float amp = std::pow (10.0f, -18.0f / 20.0f);
+                for (std::size_t i = 0; i < len; ++i)
+                    bufs[(std::size_t) activeCh][i] =
+                        amp * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
+                std::vector<float*> ptrs ((std::size_t) nCh);
+                for (int ch = 0; ch < nCh; ++ch)
+                    ptrs[(std::size_t) ch] = bufs[(std::size_t) ch].data();
+                return cs.processMulti (ptrs.data(), nCh, len, nullptr, 0, lfeCh).outputLufs;
+            };
+            const float quadFront = measureSingleChLufs (4, 0), quadSur = measureSingleChLufs (4, 2);
+            const float five0Front = measureSingleChLufs (5, 0), five0Sur = measureSingleChLufs (5, 3);
+            const float atmosFront = measureSingleChLufs (10, 0, 3), atmosLfe = measureSingleChLufs (10, 3, 3),
+                        atmosSur = measureSingleChLufs (10, 4, 3), atmosTop = measureSingleChLufs (10, 8, 3);
+            check (std::fabs ((quadSur - quadFront) - 1.5f) < 0.25f &&
+                       std::fabs ((five0Sur - five0Front) - 1.5f) < 0.25f &&
+                       std::fabs ((atmosSur - atmosFront) - 1.5f) < 0.25f &&
+                       std::fabs (atmosTop - atmosFront) < 0.25f && atmosLfe <= -69.0f,
+                   "Surround LUFS weights (Quad +" + std::to_string (quadSur - quadFront) + " dB, 5.0 +" +
+                       std::to_string (five0Sur - five0Front) + " dB, 7.1.2 sur +" +
+                       std::to_string (atmosSur - atmosFront) + " dB / top " +
+                       std::to_string (atmosTop - atmosFront) + " dB / LFE " + std::to_string (atmosLfe) + " LUFS)");
+        }
     }
 
     return finishChecks();

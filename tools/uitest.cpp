@@ -574,15 +574,15 @@ int main (int argc, char** argv)
     pumpMs (120);
     snapshot (*editor, outDir.getChildFile ("7-sidechain-eq.png"));
 
+    check (proc->loadUserPreset (userPreset) && proc->presetName() == "uitest" &&
+               juce::roundToInt (proc->parameters().getRawParameterValue ("mode")->load()) == 2 &&
+               std::abs (proc->parameters().getRawParameterValue ("sc_bell_gain")->load()) < 0.05f,
+           "loading the user preset restores preset name, Upward mode and flat SC bell");
+    userPreset.deleteFile();
+
     findButton (*editor, "page AI")->triggerClick();
     pumpMs (60);
     snapshot (*editor, outDir.getChildFile ("9-ai-page.png"));
-
-    check (proc->loadUserPreset (userPreset) &&
-               juce::roundToInt (proc->parameters().getRawParameterValue ("mode")->load()) == 2 &&
-               std::abs (proc->parameters().getRawParameterValue ("sc_bell_gain")->load()) < 0.05f,
-           "loading the user preset restores Upward mode and flat SC bell");
-    userPreset.deleteFile();
 
     // Undo / Redo & A/B Compare slots (pump >= 120 ms so APVTS flushes gestures into UndoManager)
     if (auto* thr = proc->parameters().getParameter ("threshold"))
@@ -772,10 +772,13 @@ int main (int argc, char** argv)
         const float relOff = pSync->getTelemetry().effectiveParams.releaseMs;
         check (telSync.releaseSynced && std::abs (telSync.effectiveParams.releaseMs - 250.0f) < 0.01f &&
                    std::abs (relOff - 60.0f) < 0.01f &&
-                   std::abs (justCompProcessor::syncedReleaseMs (6, 90.0) - 222.22) < 0.01,
+                   std::abs (justCompProcessor::syncedReleaseMs (6, 90.0) - 222.22) < 0.01 &&
+                   justCompProcessor::syncedReleaseMs (2, std::numeric_limits<double>::quiet_NaN()) == 0.0 &&
+                   justCompProcessor::syncedReleaseMs (2, std::numeric_limits<double>::infinity()) == 0.0 &&
+                   justCompProcessor::syncedReleaseMs (2, 0.0) == 0.0,
                "Release Sync 1/8 at 120 BPM sets " + juce::String (telSync.effectiveParams.releaseMs, 1) +
                    " ms (Off: " + juce::String (relOff, 1) + " ms knob); 1/8T at 90 BPM = " +
-                   juce::String (justCompProcessor::syncedReleaseMs (6, 90.0), 2) + " ms");
+                   juce::String (justCompProcessor::syncedReleaseMs (6, 90.0), 2) + " ms (guards non-finite BPM)");
 
         set ("soft_clip", 1.0f);
         set ("tp_ceiling", 1.0f);
