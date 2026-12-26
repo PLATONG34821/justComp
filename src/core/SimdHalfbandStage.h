@@ -59,24 +59,29 @@ private:
 
     // The two sides of the symmetric filter use the same coefficients in opposite order.
     using Batch = juce::dsp::SIMDRegister<float>;
-    alignas (alignof (Batch)) inline static const auto taps = []
+    static const std::array<float, length>& taps()
     {
-        const ScalarStage original;
-        std::array<float, length> weights{};
-        for (std::size_t i = 0; i < pairs; ++i)
+        alignas (alignof (Batch)) static const std::array<float, length> w = []
         {
-            weights[pairs - 1 - i] = original.coefficients()[i];
-            weights[pairs + i] = original.coefficients()[i];
-        }
-        return weights;
-    }();
+            const ScalarStage original;
+            std::array<float, length> weights{};
+            for (std::size_t i = 0; i < pairs; ++i)
+            {
+                weights[pairs - 1 - i] = original.coefficients()[i];
+                weights[pairs + i] = original.coefficients()[i];
+            }
+            return weights;
+        }();
+        return w;
+    }
 
     static float dot (const float* data)
     {
+        const auto& w = taps();
         constexpr auto width = Batch::size();
         if constexpr (length % (2 * width) != 0)
         {
-            return std::inner_product (taps.begin(), taps.end(), data, 0.0f);
+            return std::inner_product (w.begin(), w.end(), data, 0.0f);
         }
         else
         {
@@ -87,8 +92,8 @@ private:
                 Batch::vSIMDType first, second;
                 std::memcpy (&first, data + i, sizeof first);
                 std::memcpy (&second, data + i + width, sizeof second);
-                sum1 = Batch::multiplyAdd (sum1, Batch::fromNative (first), Batch::fromRawArray (taps.data() + i));
-                sum2 = Batch::multiplyAdd (sum2, Batch::fromNative (second), Batch::fromRawArray (taps.data() + i + width));
+                sum1 = Batch::multiplyAdd (sum1, Batch::fromNative (first), Batch::fromRawArray (w.data() + i));
+                sum2 = Batch::multiplyAdd (sum2, Batch::fromNative (second), Batch::fromRawArray (w.data() + i + width));
             }
             return (sum1 + sum2).sum();
         }

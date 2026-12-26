@@ -26,6 +26,14 @@ using namespace justcomp;
 namespace
 {
 
+#if defined(_MSC_VER)
+#define JUSTCOMP_NOINLINE __declspec(noinline)
+#else
+#define JUSTCOMP_NOINLINE __attribute__ ((noinline))
+#endif
+
+constexpr int sr = 48000;
+
 struct Rng
 {
     std::uint32_t s = 1234567u;
@@ -43,14 +51,9 @@ double rmsRange (const std::vector<float>& x, std::size_t a, std::size_t b)
         sum += (double) x[i] * x[i];
     return std::sqrt (sum / (double) std::max<std::size_t> (1, b - a));
 }
-} // namespace
 
-int main()
+JUSTCOMP_NOINLINE void testGainAndTopologies()
 {
-    checkAnalyzerRecovery<justcomp::FeatureAnalyzer>();
-
-    constexpr int sr = 48000;
-
     std::printf ("1. Gain Computer, Topologies (Clean/VCA/Opto/FET) & Soft Clipper\n");
     {
         const float grBelow = Compressor::computeGainReductionDb (-24.0f, -20.0f, 4.0f, 8.0f, CompStyle::Clean);
@@ -152,7 +155,10 @@ int main()
                        std::to_string (outPkDb) + " dBFS) & unity bypass (" + std::to_string (bypPkDb) + " dBFS)");
         }
     }
+}
 
+JUSTCOMP_NOINLINE void testOversamplingAndSidechain()
+{
     std::printf ("2. Linear-Phase 2x/4x/8x/16x Oversampling, Lookahead PDC, Dual-Mono & Sidechain\n");
     {
         // Oversampler exact integer delay & unity passband check (1 kHz sine)
@@ -358,7 +364,10 @@ int main()
                                           std::to_string (maxDiff) + ")");
         }
     }
+}
 
+JUSTCOMP_NOINLINE void testSmartLearn()
+{
     std::printf ("3. Option A — v0.2 AI Smart Learn (Styles, Lookahead, Stereo Link & Smart Ducking)\n");
     {
         const int n = sr * 4;
@@ -484,7 +493,10 @@ int main()
                "External Sidechain Smart Ducking -> Clean, 2.0 ms lookahead, " +
                    std::to_string ((int) pDuck.params.holdMs) + " ms pocket hold, 0 dB makeup");
     }
+}
 
+JUSTCOMP_NOINLINE void testAutoRide()
+{
     std::printf ("4. Option C — Continuous Live Auto-Ride & Instant Silence Freeze\n");
     {
         FeatureAnalyzer fa;
@@ -582,7 +594,10 @@ int main()
                "Ratio ride on a more dynamic passage: x" + std::to_string (rr.ratioScale) + " -> " +
                    std::to_string (eff.ratio) + ":1");
     }
+}
 
+JUSTCOMP_NOINLINE void testModesAndListen()
+{
     std::printf ("5. v0.3/v0.4 Modes, Hold/Range, Sidechain EQ, Mid/Side & Listen\n");
     {
         CompParams cp;
@@ -1252,7 +1267,10 @@ int main()
             }
         }
     }
+}
 
+JUSTCOMP_NOINLINE void testAuditFixes()
+{
     std::printf (
         "7. Audit fixes: MIDI/SC EQ, ducking key EQ, surround parity, residual ADAA, Drive, spectral controls,\n"
         "   true-peak ceiling, Vari-Mu, Peak/RMS release & crest, AI styles\n");
@@ -1702,7 +1720,10 @@ int main()
                        " passes' time (old bisection: 13)");
         }
     }
+}
 
+JUSTCOMP_NOINLINE void testAnalogModels()
+{
     std::printf ("8. Analog component models (gain cells, tube stages, output transformer)\n");
     {
         // Harmonics (dB re fundamental) and THD of a 1 s tone through a style, with optional gain reduction.
@@ -1814,7 +1835,10 @@ int main()
                    mast = measure (CompStyle::Mastering, -6.0f, 40.0, 0.0f);
         check (clean.thd < 1.0e-4 && mast.thd < 1.0e-4, "Clean and Mastering stay digitally pure (no analog colour)");
     }
+}
 
+JUSTCOMP_NOINLINE void testCpuBenchmark()
+{
     std::printf ("6. CPU Benchmark (10 s stereo @ 48 kHz, VCA, 5 ms lookahead, full SC EQ)\n");
     {
         const int n = sr * 10, block = 512;
@@ -1850,7 +1874,10 @@ int main()
                                                           std::to_string (100.0 / rt) + "% of one core)");
         }
     }
+}
 
+JUSTCOMP_NOINLINE void testAuditRegressions()
+{
     std::printf ("7. Audit Regression Checks\n");
     {
         {
@@ -2089,8 +2116,7 @@ int main()
         // 13c. Huge finite spike (1e20f) must not latch detector rmsSq/longRmsSq/envSq at +inf
         {
             justcomp::Compressor c;
-            constexpr double sr = 48000.0;
-            c.prepare (sr, 2);
+            c.prepare ((double) sr, 2);
             justcomp::CompParams p;
             p.thresholdDb = -10.0f;
             p.ratio = 4.0f;
@@ -2128,9 +2154,15 @@ int main()
                    "Huge 1e20f finite spike does not latch detector/spectral envelopes at +inf (GR recovered to " +
                        std::to_string (meters.gainReductionDb) + " dB, spec " + std::to_string (maxSpecAfter) + " dB)");
         }
+    }
+}
 
-        // 13d. Spectral telemetry clears when disabled or in MidOnly on pure Side, lookahead+OS order switch stays clean,
-        // hot +24 dB FET converges, and Quad / 5.0 / 7.1.2 surround LUFS weights follow BS.1770-4 / BS.2051.
+JUSTCOMP_NOINLINE void testExtraRegressions()
+{
+    // 13d. Spectral telemetry clears when disabled or in MidOnly on pure Side, lookahead+OS order switch stays clean,
+    // hot +24 dB FET converges, and Quad / 5.0 / 7.1.2 surround LUFS weights follow BS.1770-4 / BS.2051.
+    {
+        std::vector<float> l (4096), r (4096);
         {
             // Spectral telemetry clear + MidOnly Side isolation
             Compressor c;
@@ -2141,7 +2173,6 @@ int main()
             sp.ratio = 6.0f;
             sp.autoLufsMatch = false;
             c.setParams (sp, true);
-            std::vector<float> l (4096), r (4096);
             for (std::size_t i = 0; i < l.size(); ++i)
                 l[i] = r[i] = 0.5f * (float) std::sin (2.0 * std::numbers::pi * 1000.0 * (double) i / sr);
             c.process (l.data(), r.data(), l.size());
@@ -2169,7 +2200,9 @@ int main()
             check (maxOn > 0.1f && maxOff < 1.0e-5f && maxMidOnlySide < 1.0e-5f,
                    "spectralCutsDb resets when Spectral=0 (" + std::to_string (maxOff) +
                        " dB) and ignores Side in MidOnly (" + std::to_string (maxMidOnlySide) + " dB)");
+        }
 
+        {
             // Lookahead + oversampling order switch stays clean without leaking stale delay audio
             Compressor cOs;
             cOs.prepare (sr);
@@ -2195,7 +2228,9 @@ int main()
             }
             check (osFin && leak < 1.0e-3f,
                    "Lookahead + OS order change clears lookahead delay cleanly (leak " + std::to_string (leak) + ")");
+        }
 
+        {
             // Hot +24 dB FET Newton solver convergence
             Compressor cFet;
             cFet.prepare (sr);
@@ -2220,7 +2255,9 @@ int main()
             check (fetOk && fetMax < 20.0f && fm.gainReductionDb > 10.0f,
                    "Hot +24 dBFS FET stays finite and controlled (peak " + std::to_string (fetMax) + ", GR " +
                        std::to_string (fm.gainReductionDb) + " dB)");
+        }
 
+        {
             // Quad (4 ch), 5.0 (5 ch), and 7.1.2 (10 ch) BS.1770-4 / BS.2051 surround LUFS weights
             auto measureSingleChLufs = [&] (int nCh, int activeCh, int lfeCh = -1)
             {
@@ -2256,6 +2293,21 @@ int main()
                        std::to_string (atmosTop - atmosFront) + " dB / LFE " + std::to_string (atmosLfe) + " LUFS)");
         }
     }
+}
+} // namespace
 
+int main()
+{
+    checkAnalyzerRecovery<justcomp::FeatureAnalyzer>();
+    testGainAndTopologies();
+    testOversamplingAndSidechain();
+    testSmartLearn();
+    testAutoRide();
+    testModesAndListen();
+    testAuditFixes();
+    testAnalogModels();
+    testCpuBenchmark();
+    testAuditRegressions();
+    testExtraRegressions();
     return finishChecks();
 }

@@ -584,13 +584,13 @@ int main (int argc, char** argv)
     pumpMs (60);
     snapshot (*editor, outDir.getChildFile ("9-ai-page.png"));
 
-    // Undo / Redo & A/B Compare slots (pump >= 120 ms so APVTS flushes gestures into UndoManager)
+    // Undo / Redo & A/B Compare slots (APVTS's flush timer backs off up to 500 ms when idle)
     if (auto* thr = proc->parameters().getParameter ("threshold"))
     {
         proc->getUndoManager().beginNewTransaction ("Test Threshold");
         thr->setValueNotifyingHost (thr->convertTo0to1 (-10.0f));
     }
-    pumpMs (140);
+    waitFor ([&] { return proc->canUndo(); }, 2000);
     check (proc->canUndo(), "parameter edit recorded in UndoManager");
     findButton (*editor, "A/B")->triggerClick(); // save Slot A (-10 dB), enter Slot B (-10 dB clone)
     pumpMs (40);
@@ -599,7 +599,7 @@ int main (int argc, char** argv)
         proc->getUndoManager().beginNewTransaction ("Slot B Threshold");
         thr->setValueNotifyingHost (thr->convertTo0to1 (-34.0f));
     }
-    pumpMs (140);
+    waitFor ([&] { return proc->getUndoManager().getUndoDescription() == "Slot B Threshold"; }, 2000);
     check (proc->getActiveAbSlot() == 1 &&
                std::abs (proc->parameters().getRawParameterValue ("threshold")->load() + 34.0f) < 0.1f,
            "Slot B holds independent -34 dB threshold");

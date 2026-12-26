@@ -33,7 +33,7 @@ public:
 
     ScalarHalfbandStage2x() { reset(); }
 
-    const auto& coefficients() const { return kTable.coeffs; }
+    const auto& coefficients() const { return table().coeffs; }
 
     void reset()
     {
@@ -49,12 +49,13 @@ public:
         upHist[(std::size_t) upPos] = x;
 
         // Sub-sample 2n hits the symmetric odd-distance tap pairs around the centre tap.
+        const auto& coeffs2x = table().coeffs2x;
         float acc = 0.0f;
         for (int k = 0; k < kPairs; ++k)
         {
             const float a = upHist[(std::size_t) ((upPos + kUpLen - (kPairs - 1 - k)) & kUpMask)];
             const float b = upHist[(std::size_t) ((upPos + kUpLen - (kPairs + k)) & kUpMask)];
-            acc += kTable.coeffs2x[(std::size_t) k] * (a + b);
+            acc += coeffs2x[(std::size_t) k] * (a + b);
         }
         out0 = acc;
 
@@ -72,6 +73,7 @@ public:
 
         // Evaluate the symmetric halfband FIR centred at age 2 * Pairs (offsets 1..4 * Pairs - 1 from downPos),
         // giving an exact integer roundtrip delay of (2 * Pairs - 1) input-rate samples.
+        const auto& coeffs = table().coeffs;
         constexpr int centre = 2 * kPairs;
         float acc = 0.5f * downHist[(std::size_t) ((downPos + kDownLen - centre) & kDownMask)];
         for (int k = 0; k < kPairs; ++k)
@@ -79,7 +81,7 @@ public:
             const int d = 2 * k + 1;
             const float a = downHist[(std::size_t) ((downPos + kDownLen - (centre - d)) & kDownMask)];
             const float b = downHist[(std::size_t) ((downPos + kDownLen - (centre + d)) & kDownMask)];
-            acc += kTable.coeffs[(std::size_t) k] * (a + b);
+            acc += coeffs[(std::size_t) k] * (a + b);
         }
         downPos = (downPos + 1) & kDownMask;
         return acc;
@@ -122,7 +124,11 @@ private:
         return t;
     }
 
-    inline static const Table kTable = makeTable();
+    static const Table& table()
+    {
+        static const Table t = makeTable();
+        return t;
+    }
     std::array<float, kUpLen> upHist{};
     std::array<float, kDownLen> downHist{};
     int upPos = 0, downPos = 0;

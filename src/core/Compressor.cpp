@@ -533,8 +533,8 @@ void Compressor::TruePeakLimiter::process (float* frame, int numCh, float ceilLi
         delay[(std::size_t) ch][(std::size_t) pos] = frame[ch];
     }
     histPos = (histPos + 1) & (kTaps - 1);
-    const float target = ceilLin * 0.977237f; // 0.2 dB margin for the 4x grid's residual under-read
-    req[(std::size_t) pos] = peak > target ? target / peak : 1.0f;
+    const float ceilTarget = ceilLin * 0.977237f; // 0.2 dB margin for the 4x grid's residual under-read
+    req[(std::size_t) pos] = peak > ceilTarget ? ceilTarget / peak : 1.0f;
     float h = 1.0f;
     for (int k = 0; k < kWindow; ++k)
         h = std::min (h, req[(std::size_t) ((pos - k + kRing) & (kRing - 1))]);
