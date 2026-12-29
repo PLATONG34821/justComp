@@ -5,6 +5,7 @@
 #include "../core/Compressor.h"
 #include "../io/UpdateCheck.h"
 #include "MessageBridge.h"
+#include "PresetSelection.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -149,7 +150,7 @@ public:
 
     // Factory presets are exposed as host programs; program 0 is "Init".
     int getNumPrograms() override;
-    int getCurrentProgram() override { return currentProgram; }
+    int getCurrentProgram() override { return currentPreset.program; }
     void setCurrentProgram (int index) override;
     void selectFactoryPreset (int index);
     const juce::String getProgramName (int index) override;
@@ -164,7 +165,7 @@ public:
     juce::String presetName() const
     {
         const juce::ScopedLock sl (stateLock);
-        return currentPresetName;
+        return currentPreset.name;
     }
 
     void getStateInformation (juce::MemoryBlock&) override;
@@ -194,7 +195,7 @@ private:
     std::unique_ptr<juce::XmlElement> createStateXml();
     void applyStateXml (const juce::XmlElement& xml, bool snapDsp);
     void restoreLearnedFromTree (const juce::ValueTree& tree, bool keepLearnAudio);
-    int currentProgram = 0;
+    justcomp::PresetSelection currentPreset;
     int activeAbSlot = 0;
     std::array<juce::ValueTree, 2> abSlots{};
 
@@ -369,7 +370,6 @@ private:
     float warnGrAvg = 0.0f, warnGrMin = 0.0f, warnGrMax = 0.0f;
     int warnHoldTicks = 0;
     Warning heldWarning;
-    juce::String currentPresetName{ "Init" };
     std::atomic<int> suppressIntensityCallback{ 0 };
     justcomp::MessageBridge messageBridge;
     std::atomic<bool> learnThreadCancel{ false };

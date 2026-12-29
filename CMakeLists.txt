@@ -18,6 +18,8 @@ justcomp_license("${rtneural_SOURCE_DIR}/LICENSE" RTNeural-LICENSE.txt)
 # ---------------------------------------------------------------- core: real-time DSP + analyzer + AI
 justcomp_add_core(
     src/core/Compressor.cpp
+    src/core/CompressorSetup.cpp
+    src/core/SidechainEq.cpp
     src/core/FeatureAnalyzer.cpp
     src/core/Analyzer.cpp
     src/core/AiEngine.cpp)
@@ -32,6 +34,12 @@ endif()
 # ---------------------------------------------------------------- the plug-in (VST3, plus AU on macOS)
 set(JUSTCOMP_PLUGIN_SOURCES
     src/plugin/PluginProcessor.cpp
+    src/plugin/ParameterLayout.cpp
+    src/plugin/SmartLearn.cpp
+    src/plugin/ReferenceMatch.cpp
+    src/plugin/ProcessorState.cpp
+    src/plugin/Presets.cpp
+    src/plugin/Telemetry.cpp
     src/plugin/PluginEditor.cpp
     src/plugin/ui/ThemeCore.cpp
     src/plugin/ui/ThemeButtons.cpp
@@ -51,6 +59,12 @@ justcomp_add_plugin(
 
 # ---------------------------------------------------------------- developer tests and tools
 justcomp_add_tool(justcomp_selftest tools/selftest.cpp)
+target_sources(justcomp_selftest PRIVATE
+    tools/selftest/Dynamics.cpp
+    tools/selftest/Learning.cpp
+    tools/selftest/Modes.cpp
+    tools/selftest/ProcessingChecks.cpp
+    tools/selftest/Regressions.cpp)
 justcomp_add_uitest(SOURCES ${JUSTCOMP_PLUGIN_SOURCES} MODULES ${JUSTCOMP_PLUGIN_MODULES})
 justcomp_add_host_test(justcomp_host_test AU_ID aumf,Jc01,Cvtl SOURCES tools/host_test.cpp)
 

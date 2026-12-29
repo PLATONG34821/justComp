@@ -536,7 +536,7 @@ int main (int argc, char** argv)
                                 .getChildFile ("uitest.jcpreset");
     if (isolatedRoot != juce::File())
         check (userPreset.isAChildOf (isolatedRoot), "Default user presets stay inside JUSTCOMP_DATA_DIR");
-    check (proc->saveUserPreset (userPreset), "user preset saved to " + userPreset.getFileName());
+    checkPresetSave (*proc, userPreset);
 
     int deEssIdx = -1;
     for (int i = 0; i < proc->getNumPrograms(); ++i)
