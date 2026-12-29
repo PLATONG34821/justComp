@@ -1,3 +1,4 @@
+#include "EditorChecks.h"
 #include "UiTest.h"
 #include "StateChecks.h"
 using namespace justtest;
@@ -23,15 +24,6 @@ using namespace justtest;
 
 namespace
 {
-
-
-
-
-
-
-
-
-
 justcomp::ui::ChoiceMenu* findMenu (juce::Component& parent, const juce::String& paramId)
 {
     return findChild<justcomp::ui::ChoiceMenu> (parent,
@@ -319,6 +311,7 @@ int main (int argc, char** argv)
 #endif
     juce::ScopedJuceInitialiser_GUI gui;
     checkWaitHelpers();
+    checkEditorControls ({ "Main", "Dynamics", "Spectral", "Sidechain", "Color", "Output", "AI" });
     const juce::File outDir = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String::fromUTF8 (argv[1]));
     outDir.createDirectory();
 

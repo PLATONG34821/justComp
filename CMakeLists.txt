@@ -41,6 +41,8 @@ set(JUSTCOMP_PLUGIN_SOURCES
     src/plugin/Presets.cpp
     src/plugin/Telemetry.cpp
     src/plugin/PluginEditor.cpp
+    src/plugin/ui/EditorHeader.cpp
+    src/plugin/ui/LearnPanel.cpp
     src/plugin/ui/ThemeCore.cpp
     src/plugin/ui/ThemeButtons.cpp
     src/plugin/ui/Gauge.cpp
