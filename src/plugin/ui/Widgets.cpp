@@ -333,6 +333,20 @@ juce::Rectangle<float> DynamicsVisualizer::scopePlot() const
     return area;
 }
 
+juce::Rectangle<float> DynamicsVisualizer::thresholdHandle() const
+{
+    const auto plot = scopePlot();
+    const float y = plotYFromDb (plot, tel.baseParams.thresholdDb);
+    return { plot.getX(), juce::jlimit (3.0f, (float) getHeight() - 25.0f, y - 11.0f), 133.0f, 22.0f };
+}
+
+bool DynamicsVisualizer::hitsThreshold (juce::Point<float> point) const
+{
+    const auto plot = scopePlot();
+    return thresholdHandle().contains (point) ||
+           (plot.contains (point) && std::fabs (point.y - plotYFromDb (plot, tel.baseParams.thresholdDb)) < 9.0f);
+}
+
 juce::Rectangle<float> DynamicsVisualizer::curvePlot() const
 {
     return getLocalBounds().toFloat().reduced (14.0f, 9.0f).withTrimmedTop (16.0f);
@@ -386,10 +400,9 @@ void DynamicsVisualizer::mouseDown (const juce::MouseEvent& e)
 
     if (mode == Mode::Scope && onNodeEdit)
     {
-        const auto plot = scopePlot();
-        const float thrY = plotYFromDb (plot, tel.baseParams.thresholdDb);
-        if (plot.contains (e.position) && std::fabs (e.position.y - thrY) < 9.0f)
+        if (hitsThreshold (e.position))
         {
+            thresholdDragOffset = e.position.y - plotYFromDb (scopePlot(), tel.baseParams.thresholdDb);
             dragTarget = DragTarget::ScopeThreshold;
             onNodeEdit ("threshold", tel.baseParams.thresholdDb, 0);
             repaint();
@@ -445,8 +458,8 @@ void DynamicsVisualizer::mouseDrag (const juce::MouseEvent& e)
     if (dragTarget == DragTarget::ScopeThreshold && onNodeEdit)
     {
         const auto plot = scopePlot();
-        const float norm =
-            juce::jlimit (0.0f, 1.0f, (plot.getBottom() - e.position.y) / std::max (1.0f, plot.getHeight()));
+        const float norm = juce::jlimit (
+            0.0f, 1.0f, (plot.getBottom() - e.position.y + thresholdDragOffset) / std::max (1.0f, plot.getHeight()));
         const float thrDb = -60.0f + norm * 60.0f;
         onNodeEdit ("threshold", thrDb, 1);
         return;
@@ -521,9 +534,7 @@ void DynamicsVisualizer::mouseMove (const juce::MouseEvent& e)
     DragTarget ht = DragTarget::None;
     if (mode == Mode::Scope)
     {
-        const auto plot = scopePlot();
-        const float thrY = plotYFromDb (plot, tel.baseParams.thresholdDb);
-        if (plot.contains (e.position) && std::fabs (e.position.y - thrY) < 9.0f) ht = DragTarget::ScopeThreshold;
+        if (hitsThreshold (e.position)) ht = DragTarget::ScopeThreshold;
         setMouseCursor (ht != DragTarget::None ? juce::MouseCursor::UpDownResizeCursor
                                                : juce::MouseCursor::NormalCursor);
     }
@@ -716,17 +727,6 @@ void DynamicsVisualizer::paintScope (juce::Graphics& g, juce::Rectangle<float> a
         const float dashes[]{ 4.0f, 4.0f };
         g.setColour (thrHot ? Palette::accentTo : Palette::dim.withAlpha (0.50f));
         g.drawDashedLine ({ area.getX(), yBaseThresh, area.getRight(), yBaseThresh }, dashes, 2, thrHot ? 1.6f : 1.0f);
-        if (thrHot)
-        {
-            g.setFont (font (Weight::Regular, 10.5f));
-            const float ly = yBaseThresh - area.getY() < 16.0f ? yBaseThresh + 3.0f : yBaseThresh - 15.0f;
-            g.setColour (Palette::bgBottom.withAlpha (0.85f));
-            g.fillRoundedRectangle (area.getX() + 4.0f, ly, 68.0f, 14.0f, 4.0f);
-            g.setColour (Palette::accentTo);
-            g.drawText ("THR " + juce::String (tel.baseParams.thresholdDb, 1),
-                        juce::Rectangle<float> (area.getX() + 6.0f, ly, 64.0f, 14.0f), juce::Justification::centredLeft,
-                        false);
-        }
     }
     if (rideEnabled && std::fabs (tel.effectiveParams.thresholdDb - tel.baseParams.thresholdDb) > 0.15f)
     {
@@ -734,6 +734,23 @@ void DynamicsVisualizer::paintScope (juce::Graphics& g, juce::Rectangle<float> a
         g.setColour (Palette::live.withAlpha (0.75f));
         g.drawLine (area.getX(), yRideThresh, area.getRight(), yRideThresh, 1.2f);
     }
+
+    const auto handle = thresholdHandle();
+    g.setColour (thrHot ? Palette::accentTo : Palette::bgBottom.withAlpha (0.94f));
+    g.fillRoundedRectangle (handle, 6.0f);
+    g.setColour (Palette::accentTo.withAlpha (0.65f));
+    g.drawRoundedRectangle (handle, 6.0f, 1.0f);
+    g.setColour (thrHot ? Palette::bgBottom : Palette::accentTo);
+    const auto c = handle.getCentre().withX (handle.getX() + 12.0f);
+    for (float sign : { -1.0f, 1.0f })
+    {
+        const auto tip = c.translated (0.0f, sign * 5.0f);
+        for (float x : { -3.0f, 3.0f })
+            g.drawLine ({ tip, tip.translated (x, -sign * 3.0f) }, 1.3f);
+    }
+    g.setFont (font (Weight::SemiBold, 11.5f));
+    g.drawText ("Threshold  " + juce::String (tel.baseParams.thresholdDb, 1) + " dB", handle.withTrimmedLeft (23.0f),
+                juce::Justification::centredLeft, false);
 }
 
 void DynamicsVisualizer::paintCurve (juce::Graphics& g, juce::Rectangle<float> area) const

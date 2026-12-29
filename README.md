@@ -64,15 +64,15 @@ Intel Macs are not supported. Report DAW or platform compatibility results in [I
 
 ## How to use
 
-1. **Insert justComp** on an audio track or bus and start playback.
+1. **Insert justComp** on an audio track or bus and start playback. On [Main](docs/screenshots/1-idle.png), drag the **Threshold** label on the scope to set the trigger level. Adjust **Ratio**, **Attack**, **Release** and **Mix** by ear, or use Learn.
 2. **Press Learn.** It listens to 15 seconds of active audio (pauses are ignored), or click **Finish** after 3 seconds. Open the **AI** tab to inspect the detected source, confidence, and explanation; if needed, change **Source** or **Goal** and run **Learn** again.
 3. **Toggle Auto-Ride** to let justComp keep adapting as the arrangement shifts, and adjust **Intensity** on the **AI** tab for lighter or heavier action.
 4. **Optional — Match Reference:** after learning, open the **AI** tab and choose a reference song to match its dynamic spread on your track.
 5. **Check warnings:** if a warning pill appears above the display, click it to apply the suggested fix.
-6. **Fine-tune manually** across the seven tabs (**Main**, **Dynamics**, **Spectral**, **Sidechain**, **Color**, **Output**, **AI**).
+6. **Fine-tune on Main.** Click [More](docs/screenshots/1c-full-controls.png) for Knee, Makeup, Release Sync and Feedback. **Less** hides those controls without resetting them. The other tabs remain available in both views.
 
 **Quick tips:**
-- Drag any knob vertically (`Shift` + drag for fine control), double-click a knob to reset it, or double-click its readout to type a value.
+- Drag any knob vertically (`Shift` + drag for fine control), double-click a knob to reset it, or click its readout once to type a value (`Enter` to apply, `Esc` to cancel).
 - Click the hero display on **Main** to toggle between the rolling scope and the transfer curve, or use the **Scope / Curve / EQ** pills.
 - On the **Sidechain** spectrum, drag filter nodes directly, scroll to adjust Q or slope, and double-click a node to toggle it on or off.
 

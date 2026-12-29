@@ -337,6 +337,63 @@ int main (int argc, char** argv)
     pumpMs (100);
     snapshot (*editor, outDir.getChildFile ("1-idle.png"));
 
+    {
+        auto* more = findButton (*editor, "More controls");
+        auto* knee = findChild<justcomp::ui::Knob> (*editor, [] (auto& k) { return k.getName() == "knee"; });
+        auto* threshold = findChild<justcomp::ui::Knob> (*editor, [] (auto& k) { return k.getName() == "threshold"; });
+        auto* value = threshold != nullptr ? findChild<juce::Label> (*threshold) : nullptr;
+        auto* sync = findMenu (*editor, "release_sync");
+        check (more && knee && sync && !knee->isVisible() && !sync->isVisible() && value &&
+                   value->isEditableOnSingleClick(),
+               "Main starts with essential controls and click-to-type values");
+        if (more && knee && sync)
+        {
+            const auto before = proc->parameters().copyState();
+            more->triggerClick();
+            check (waitFor ([&] { return knee->isVisible() && sync->isVisible(); }), "More shows the full Main page");
+            snapshot (*editor, outDir.getChildFile ("1c-full-controls.png"));
+            more->triggerClick();
+            check (waitFor ([&] { return !knee->isVisible() && !sync->isVisible(); }) &&
+                       proc->parameters().copyState().isEquivalentTo (before),
+                   "Changing Main view preserves all parameters");
+        }
+    }
+
+    {
+        auto* scope = findChild<justcomp::ui::DynamicsVisualizer> (*editor);
+        auto* threshold = proc->parameters().getRawParameterValue ("threshold");
+        const auto mouse = [] (juce::Component* c, float y, bool fine = false)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { 28.0f, y },
+                                     juce::ModifierKeys (fine ? juce::ModifierKeys::shiftModifier : 0), 1.0f, 0.0f,
+                                     0.0f, 0.0f, 0.0f, c, c, now, { 28.0f, y }, now, 1, false);
+        };
+        auto* dial = findChild<justcomp::ui::Knob> (*editor, [] (auto& k) { return k.getName() == "threshold"; });
+        if (scope && threshold && dial)
+        {
+            const float initial = threshold->load();
+            const float y = 9.0f - initial * ((float) scope->getHeight() - 18.0f) / 60.0f + 5.0f;
+            scope->mouseDown (mouse (scope, y));
+            scope->mouseDrag (mouse (scope, y));
+            check (std::abs (threshold->load() - initial) < 0.01f, "Grabbing the threshold label does not jump");
+            scope->mouseDrag (mouse (scope, y - 16.0f));
+            check (threshold->load() > initial + 4.0f, "Dragging the label upward raises Threshold");
+            scope->mouseDrag (mouse (scope, y));
+            scope->mouseUp (mouse (scope, y));
+            dial->mouseDown (mouse (dial, 60));
+            dial->mouseDrag (mouse (dial, 45));
+            const auto coarse = threshold->load();
+            dial->mouseDrag (mouse (dial, 45, true));
+            check (coarse > initial && std::abs (threshold->load() - coarse) < 0.01f,
+                   "Holding Shift mid-drag keeps the current knob value");
+            dial->mouseDrag (mouse (dial, 60));
+            dial->mouseUp (mouse (dial, 60));
+        }
+        else
+            check (false, "Find the threshold dial and scope");
+    }
+
     // Output page: each oversampling choice reports exact PDC latency to the DAW.
     findButton (*editor, "page Output")->triggerClick();
     pumpMs (40);

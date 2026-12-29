@@ -115,6 +115,7 @@ private:
     std::vector<Page> knobPages;
     juce::StringArray knobIds;
 
+    justcomp::ui::PillButton moreButton{ "More", justcomp::ui::icons::plus() };
     justcomp::ui::PillButton matchButton{ "Match Reference" };
     std::unique_ptr<justcomp::ui::ChoiceMenu> styleMenu, modeMenu, stereoMenu, osMenu, osPhaseMenu, listenMenu,
         profileMenu, goalMenu, characterMenu, drivePosMenu, syncMenu, releaseSyncMenu;

@@ -191,6 +191,17 @@ justCompEditor::justCompEditor (justCompProcessor& p) : AudioProcessorEditor (&p
     scListenButton.onClick = [this] { toggleListenMode (ListenMode::Sidechain); };
 
     // ---- MAIN
+    setupPill (moreButton, "More controls", "Show Knee, Makeup, Release Sync and Feedback", Palette::accentTo);
+    moreButton.onClick = [this]
+    {
+        const bool full = moreButton.getToggleState();
+        moreButton.setButtonText (full ? "Less" : "More");
+        moreButton.setIcon (full ? icons::minus() : icons::plus());
+        moreButton.setTooltip (full ? "Show only the five main knobs" : "Show Knee, Makeup, Release Sync and Feedback");
+        const auto view = visualizer.getMode();
+        showPage (Page::Main);
+        setVisualizerMode (view);
+    };
     addKnob ("threshold", "Threshold", db1, false, Page::Main);
     addKnob (
         "ratio", "Ratio",
@@ -379,7 +390,7 @@ Knob& justCompEditor::addKnob (const char* id, const char* label, std::function<
                                Page pg)
 {
     auto* k = knobs.add (new Knob (proc.parameters(), id, label, std::move (fmt), bipolar));
-    k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, double-click the value to type");
+    k->setTooltip ("Drag up/down (Shift = fine), double-click to reset, click the value to type");
     knobPages.push_back (pg);
     knobIds.add (id);
     addChildComponent (k);
@@ -449,13 +460,18 @@ void justCompEditor::showPage (Page pg)
     for (int i = 0; i < kNumPages; ++i)
         pageTabs[(size_t) i]->setToggleState ((int) pg == i, juce::dontSendNotification);
 
+    const bool fullMain = pg == Page::Main && moreButton.getToggleState();
+    moreButton.setVisible (pg == Page::Main);
     for (int i = 0; i < knobs.size(); ++i)
-        knobs[i]->setVisible (knobPages[(size_t) i] == pg);
+    {
+        const bool extra = knobIds[i] == "knee" || knobIds[i] == "makeup";
+        knobs[i]->setVisible (knobPages[(size_t) i] == pg && (!extra || fullMain));
+    }
 
     styleMenu->setVisible (pg == Page::Main);
-    releaseSyncMenu->setVisible (pg == Page::Main);
+    releaseSyncMenu->setVisible (fullMain);
     autoReleaseToggle.setVisible (pg == Page::Main);
-    feedbackToggle.setVisible (pg == Page::Main);
+    feedbackToggle.setVisible (fullMain);
     autoMakeupToggle.setVisible (pg == Page::Main);
     modeMenu->setVisible (pg == Page::Dynamics);
     stereoMenu->setVisible (pg == Page::Sidechain);
@@ -600,10 +616,15 @@ void justCompEditor::resized()
     {
     case Page::Main:
         left (*styleMenu, styleMenu->idealWidth());
-        left (*releaseSyncMenu, releaseSyncMenu->idealWidth());
+        moreButton.setBounds (header.removeFromRight (88));
+        header.removeFromRight (18);
         right (autoMakeupToggle);
         right (autoReleaseToggle);
-        right (feedbackToggle);
+        if (moreButton.getToggleState())
+        {
+            right (feedbackToggle);
+            left (*releaseSyncMenu, releaseSyncMenu->idealWidth());
+        }
         break;
     case Page::Dynamics:
         left (*modeMenu, modeMenu->idealWidth());
@@ -634,15 +655,16 @@ void justCompEditor::resized()
         break;
     }
 
-    auto knobRow = card.withTrimmedTop (12).withTrimmedBottom (12);
+    const bool simple = page == Page::Main && !moreButton.getToggleState();
+    auto knobRow = card.withTrimmedTop (simple ? 8 : 12).withTrimmedBottom (simple ? 26 : 12);
     int pageKnobCount = 0;
     for (int i = 0; i < knobs.size(); ++i)
-        if (knobPages[(size_t) i] == page) ++pageKnobCount;
-    const int cols = std::max (6, pageKnobCount);
+        if (knobs[i]->isVisible()) ++pageKnobCount;
+    const int cols = std::max (simple ? 5 : 6, pageKnobCount);
     const int gap = cols > 6 ? 10 : 16;
     const int knobW = (knobRow.getWidth() - gap * (cols - 1)) / cols;
     for (int i = 0; i < knobs.size(); ++i)
-        if (knobPages[(size_t) i] == page)
+        if (knobs[i]->isVisible())
         {
             knobs[i]->setBounds (knobRow.removeFromLeft (knobW));
             knobRow.removeFromLeft (gap);
@@ -678,7 +700,9 @@ void justCompEditor::refreshControls()
 
 void justCompEditor::timerCallback()
 {
+    const bool wasSynced = lastTel.releaseSynced;
     lastTel = proc.getTelemetry();
+    if (wasSynced != lastTel.releaseSynced && page == Page::Main) repaint (cardArea);
     undoButton.setEnabled (proc.canUndo());
     redoButton.setEnabled (proc.canRedo());
     const int listenIdx = (int) lastTel.baseParams.listen;
@@ -867,7 +891,22 @@ void justCompEditor::paint (juce::Graphics& g)
                         false);
     }
 
-    // AI page: what Smart Learn found (+ Dynamics Spectral Ducking indicator)
+    if (page == Page::Main && !moreButton.getToggleState())
+    {
+        g.setFont (font (Weight::Regular, 12.0f));
+        g.setColour (Palette::dim);
+        const auto hint = [&] (const char* id, const char* text)
+        {
+            const auto bounds = knob (id)->getBounds();
+            g.drawText (text, bounds.withY (bounds.getBottom()).withHeight (17), juce::Justification::centred, false);
+        };
+        hint ("threshold", "Trigger level");
+        hint ("ratio", "Strength");
+        hint ("attack", "How fast it starts");
+        hint ("release", lastTel.releaseSynced ? "Tempo sync: see More" : "How fast it recovers");
+        hint ("mix", "Dry to wet");
+    }
+
     if (page == Page::Spectral)
     {
         auto h = cardArea.reduced (28, 0).removeFromTop (44);

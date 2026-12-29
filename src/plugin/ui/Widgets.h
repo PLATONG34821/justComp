@@ -101,6 +101,9 @@ private:
     float eqDbFromY (float y) const;
 
     juce::Rectangle<float> scopePlot() const;
+    juce::Rectangle<float> thresholdHandle() const;
+    bool hitsThreshold (juce::Point<float>) const;
+    float thresholdDragOffset = 0.0f;
     juce::Rectangle<float> curvePlot() const;
     bool hasCurveRatioHandle() const;
     float curveRatioHandleInDb() const;
